@@ -87,11 +87,13 @@ export interface ResolvedCheckoutProduct {
 export interface CheckoutDatabaseAdapter {
   getAppointmentById(id: string): Promise<CheckoutAppointmentDetails | null>;
   getClientById(id: string): Promise<CheckoutClientDetails | null>;
+  findClientsByName(name: string): Promise<CheckoutClientDetails[]>;
   getAppointmentsByDate(date: string): Promise<CheckoutAppointmentDetails[]>;
   getAgendaBlocksByDate(date: string): Promise<AgendaBlockRow[]>;
   getInventoryItems(): Promise<CheckoutInventoryDetails[]>;
   hasFinalSessionFinancialForAppointment(appointmentId: string): Promise<boolean>;
   updateAppointment(id: string, fields: Record<string, unknown>): Promise<void>;
+  insertAppointment(fields: Record<string, unknown>): Promise<string | null>;
   updateMentorshipMeetingByAppointment(
     appointmentId: string,
     fields: Record<string, unknown>
@@ -487,6 +489,179 @@ export async function performUpdateAppointmentStatus(
     date: newDate,
     start_time: newStart,
     end_time: newEnd,
+  };
+}
+
+export const VALID_APPOINTMENT_TYPES = ["Tatuagem", "Mentoria", "Mentoria 1 a 1"] as const;
+
+export type AppointmentType = (typeof VALID_APPOINTMENT_TYPES)[number];
+
+/** Duração padrão de uma sessão (2h30) quando end_time não é informado. */
+export const DEFAULT_SESSION_MINUTES = 150;
+
+export interface CreateAppointmentInput {
+  client_name?: string;
+  client_id?: string;
+  date: string;
+  start_time: string;
+  end_time?: string;
+  type?: string;
+  total_value?: number;
+  deposit?: number;
+}
+
+export async function performCreateAppointment(
+  db: CheckoutDatabaseAdapter,
+  input: CreateAppointmentInput
+) {
+  // 1. Resolver o cliente: client_id tem prioridade; senão, buscar por nome.
+  let client: CheckoutClientDetails | null = null;
+  const rawClientId = typeof input.client_id === "string" ? input.client_id.trim() : "";
+  const rawClientName =
+    typeof input.client_name === "string" ? input.client_name.trim() : "";
+
+  if (rawClientId) {
+    if (!isValidUuid(rawClientId)) {
+      throw new Error("client_id inválido (UUID esperado).");
+    }
+    client = await db.getClientById(rawClientId);
+    if (!client) {
+      throw new Error("Cliente não encontrado para o client_id informado.");
+    }
+  } else if (rawClientName) {
+    const matches = await db.findClientsByName(rawClientName);
+    const needle = rawClientName.toLocaleLowerCase("pt-BR");
+    const exact = matches.filter(
+      (c) => (c.name || "").trim().toLocaleLowerCase("pt-BR") === needle
+    );
+    if (exact.length === 1) {
+      client = exact[0];
+    } else if (exact.length > 1) {
+      throw new Error(
+        "Encontrei mais de um cliente com esse nome. Informe o client_id exato do cliente."
+      );
+    } else if (matches.length === 1) {
+      client = matches[0];
+    } else if (matches.length === 0) {
+      throw new Error(
+        `Cliente "${sanitizeFreeText(rawClientName, 60)}" não encontrado.`
+      );
+    } else {
+      throw new Error(
+        "Encontrei mais de um cliente com esse nome. Informe o client_id exato do cliente."
+      );
+    }
+  } else {
+    throw new Error("Informe client_name ou client_id do cliente.");
+  }
+
+  // 2. Validar data e horários.
+  const parsedDate = normalizeDateToIso(input.date);
+  const parsedStart = validateTimeHm(input.start_time);
+  if (!parsedDate || !parsedStart) {
+    throw new Error(
+      "Para criar o agendamento, informe date (YYYY-MM-DD) e start_time (HH:MM)."
+    );
+  }
+
+  let parsedEnd = validateTimeHm(input.end_time);
+  if (!parsedEnd) {
+    parsedEnd = minutesToTimeHm(toMinutes(parsedStart) + DEFAULT_SESSION_MINUTES);
+  }
+
+  if (toMinutes(parsedEnd) <= toMinutes(parsedStart)) {
+    throw new Error("O horário de término deve ser maior que o horário de início.");
+  }
+
+  // 3. Validar tipo e valores.
+  const type =
+    typeof input.type === "string" && input.type.trim()
+      ? input.type.trim()
+      : "Tatuagem";
+  if (!VALID_APPOINTMENT_TYPES.includes(type as AppointmentType)) {
+    throw new Error(
+      `type inválido. Valores aceitos: ${VALID_APPOINTMENT_TYPES.join(", ")}.`
+    );
+  }
+
+  const totalValue = input.total_value === undefined ? 0 : Number(input.total_value);
+  const depositValue = input.deposit === undefined ? 0 : Number(input.deposit);
+  if (!Number.isFinite(totalValue) || totalValue < 0 || totalValue > 500000) {
+    throw new Error("Valor total inválido (deve estar entre 0 e 500000).");
+  }
+  if (!Number.isFinite(depositValue) || depositValue < 0 || depositValue > 500000) {
+    throw new Error("Valor do sinal inválido (deve estar entre 0 e 500000).");
+  }
+  if (depositValue > totalValue) {
+    throw new Error("O sinal não pode ser maior que o valor total da sessão.");
+  }
+
+  // 4. Checar conflitos com bloqueios e com outros agendamentos do dia
+  // (mesma regra do reagendamento em performUpdateAppointmentStatus).
+  const [blocks, sameDayAppts] = await Promise.all([
+    db.getAgendaBlocksByDate(parsedDate),
+    db.getAppointmentsByDate(parsedDate),
+  ]);
+
+  for (const block of blocks) {
+    if (block.all_day) {
+      throw new Error(
+        `Conflito: o dia ${parsedDate} possui bloqueio de agenda (${sanitizeFreeText(block.title, 40)}).`
+      );
+    }
+    const bStart = validateTimeHm(block.start_time);
+    const bEnd = validateTimeHm(block.end_time);
+    if (bStart && bEnd && intervalsOverlap(parsedStart, parsedEnd, bStart, bEnd)) {
+      throw new Error(
+        `Conflito com bloqueio de agenda (${sanitizeFreeText(block.title, 40)}: ${bStart}-${bEnd}).`
+      );
+    }
+  }
+
+  for (const other of sameDayAppts) {
+    if (other.status === "Cancelado") continue;
+    const oStart = validateTimeHm(other.start_time);
+    const oEnd = validateTimeHm(other.end_time);
+    if (oStart && oEnd && intervalsOverlap(parsedStart, parsedEnd, oStart, oEnd)) {
+      throw new Error(
+        `Conflito de horário: já existe sessão marcada das ${oStart} às ${oEnd} em ${parsedDate}.`
+      );
+    }
+  }
+
+  // 5. Inserir o agendamento como "Agendado". A criação não lança nada no
+  // financeiro: o valor fica como a receber (ou 0 para permuta, quando o
+  // cliente já tem permuta registrada no cadastro).
+  const appointmentId = await db.insertAppointment({
+    client_id: client.id,
+    date: parsedDate,
+    start_time: parsedStart,
+    end_time: parsedEnd,
+    status: "Agendado",
+    type,
+    value: totalValue,
+    deposit: depositValue,
+  });
+  if (!appointmentId) {
+    throw new Error("Não foi possível criar o agendamento.");
+  }
+
+  const safeNameMap = buildSafeClientNameMap([client]);
+  const firstName = safeNameMap.get(client.id) || "Cliente";
+
+  return {
+    ok: true,
+    appointment_id: appointmentId,
+    client_first_name: firstName,
+    is_barter: Boolean(client.is_barter),
+    date: parsedDate,
+    start_time: parsedStart,
+    end_time: parsedEnd,
+    type,
+    status: "Agendado",
+    total_value: totalValue,
+    deposit: depositValue,
+    remaining_value: Math.max(0, Number((totalValue - depositValue).toFixed(2))),
   };
 }
 

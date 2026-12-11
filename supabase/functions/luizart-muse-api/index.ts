@@ -3,12 +3,14 @@ import {
   buildAppointmentCheckoutPreview,
   isFinalSessionTransaction,
   performCheckoutAppointment,
+  performCreateAppointment,
   performUpdateAppointmentStatus,
   type CheckoutAppointmentDetails,
   type CheckoutAppointmentInput,
   type CheckoutClientDetails,
   type CheckoutDatabaseAdapter,
   type CheckoutInventoryDetails,
+  type CreateAppointmentInput,
   type UpdateStatusInput,
 } from "./checkout.ts";
 import { handleMcpJsonRpc } from "./mcp.ts";
@@ -75,6 +77,8 @@ function jsonResponse(
 interface SupabaseQueryChain {
   select(columns: string): SupabaseQueryChain;
   eq(column: string, value: unknown): SupabaseQueryChain;
+  ilike(column: string, pattern: string): SupabaseQueryChain;
+  limit(count: number): SupabaseQueryChain;
   insert(rows: Record<string, unknown>[]): SupabaseQueryChain;
   update(fields: Record<string, unknown>): SupabaseQueryChain;
   maybeSingle(): Promise<{ data: unknown; error: { message: string } | null }>;
@@ -112,6 +116,22 @@ function createCheckoutAdapter(supabaseAdmin: SupabaseSchemaClient): CheckoutDat
         .maybeSingle();
       if (error) throw new Error(error.message);
       return (data as CheckoutClientDetails | null) || null;
+    },
+
+    async findClientsByName(name: string) {
+      const needle = name
+        .replace(/\\/g, "\\\\")
+        .replace(/%/g, "\\%")
+        .replace(/_/g, "\\_");
+      const { data, error } = await supabaseAdmin
+        .from("clientes")
+        .select(
+          "id, name, status, is_student, is_barter, is_waitlist, created_at, barter_description, barter_balance, barter_history"
+        )
+        .ilike("name", `%${needle}%`)
+        .limit(50);
+      if (error) throw new Error(error.message);
+      return (data as CheckoutClientDetails[]) || [];
     },
 
     async getAppointmentsByDate(date: string) {
@@ -164,6 +184,16 @@ function createCheckoutAdapter(supabaseAdmin: SupabaseSchemaClient): CheckoutDat
         .update(fields)
         .eq("id", id);
       if (error) throw new Error(error.message);
+    },
+
+    async insertAppointment(fields: Record<string, unknown>) {
+      const { data, error } = await supabaseAdmin
+        .from("appointments")
+        .insert([fields])
+        .select("id")
+        .single();
+      if (error) throw new Error(error.message);
+      return (data as { id?: string } | null)?.id ?? null;
     },
 
     async updateMentorshipMeetingByAppointment(
@@ -481,7 +511,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const loadDataset = () => fetchStudioDataset(supabaseAdmin as unknown as SupabaseLikeClient);
 
   // REST write endpoints (require write:agenda_checkout scope)
-  if (req.method === "POST" && (subPath === "/appointment-status" || subPath === "/checkout")) {
+  if (
+    req.method === "POST" &&
+    (subPath === "/appointment-status" ||
+      subPath === "/checkout" ||
+      subPath === "/create-appointment")
+  ) {
     if (!keyRow.scopes.includes("write:agenda_checkout")) {
       await writeAudit({
         keyId: keyRow.id,
@@ -507,6 +542,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
       const result =
         subPath === "/appointment-status"
           ? await performUpdateAppointmentStatus(checkoutDb, body as UpdateStatusInput)
+          : subPath === "/create-appointment"
+          ? await performCreateAppointment(checkoutDb, body as CreateAppointmentInput)
           : await performCheckoutAppointment(checkoutDb, body as CheckoutAppointmentInput);
 
       await writeAudit({

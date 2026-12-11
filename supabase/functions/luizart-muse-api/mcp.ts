@@ -2,12 +2,15 @@ import {
   buildAppointmentCheckoutPreview,
   CLIENT_CANCELLATION_REASONS,
   performCheckoutAppointment,
+  performCreateAppointment,
   performUpdateAppointmentStatus,
   STUDIO_CANCELLATION_REASONS,
+  VALID_APPOINTMENT_TYPES,
   VALID_CHECKOUT_STATUSES,
   VALID_PAYMENT_METHODS,
   type CheckoutAppointmentInput,
   type CheckoutDatabaseAdapter,
+  type CreateAppointmentInput,
   type UpdateStatusInput,
 } from "./checkout.ts";
 import {
@@ -34,6 +37,7 @@ export interface McpToolDefinition {
 }
 
 export const WRITE_TOOLS = new Set([
+  "create_appointment",
   "update_appointment_status",
   "checkout_appointment",
 ]);
@@ -234,6 +238,57 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: "create_appointment",
+    description:
+      "Cria um novo agendamento (tatuagem ou mentoria) para um cliente já cadastrado, validando conflitos de horário e bloqueios de agenda. Informe client_name ou client_id (se houver mais de um cliente com o mesmo nome, use o client_id). Não cria lançamento financeiro: o valor fica como a receber (ou 0 para permuta, quando o cliente já tem permuta no cadastro).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        client_name: {
+          type: "string",
+          description: "Nome do cliente (obrigatório, salvo se client_id for informado).",
+        },
+        client_id: {
+          type: "string",
+          description: "UUID do cliente (use quando houver mais de um cliente com o mesmo nome).",
+        },
+        date: {
+          type: "string",
+          description: "Data da sessão no formato YYYY-MM-DD (obrigatório).",
+        },
+        start_time: {
+          type: "string",
+          description: "Horário de início no formato HH:MM (obrigatório).",
+        },
+        end_time: {
+          type: "string",
+          description: "Horário de término no formato HH:MM (opcional; padrão: início + 150 minutos).",
+        },
+        type: {
+          type: "string",
+          enum: [...VALID_APPOINTMENT_TYPES],
+          description: "Tipo da sessão (padrão: Tatuagem).",
+        },
+        total_value: {
+          type: "number",
+          description: "Valor total da sessão em R$ (padrão: 0). Para permuta, use 0.",
+        },
+        deposit: {
+          type: "number",
+          description: "Sinal já recebido em R$ (padrão: 0; não pode ser maior que o valor total).",
+        },
+      },
+      required: ["date", "start_time"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
     name: "get_financial_summary",
     description:
       "Retorna entradas, saídas, lucro líquido de hoje, do mês e do ano, receitas por categoria e valores a receber na agenda.",
@@ -377,6 +432,11 @@ async function executeTool(
       return buildScheduleOverview(await ctx.loadDataset(), { date: dateArg, days: daysArg });
     case "get_appointment_checkout_preview":
       return ctx.loadCheckoutPreview(dateArg);
+    case "create_appointment":
+      return performCreateAppointment(
+        ctx.checkoutDb,
+        args as unknown as CreateAppointmentInput
+      );
     case "update_appointment_status":
       return performUpdateAppointmentStatus(
         ctx.checkoutDb,
@@ -428,11 +488,13 @@ export async function handleMcpJsonRpc(
           checkoutDb: {
             getAppointmentById: async () => null,
             getClientById: async () => null,
+            findClientsByName: async () => [],
             getAppointmentsByDate: async () => [],
             getAgendaBlocksByDate: async () => [],
             getInventoryItems: async () => [],
             hasFinalSessionFinancialForAppointment: async () => false,
             updateAppointment: async () => {},
+            insertAppointment: async () => null,
             updateMentorshipMeetingByAppointment: async () => {},
             insertFinancialTransaction: async () => null,
             updateClientBarter: async () => {},
@@ -491,7 +553,7 @@ export async function handleMcpJsonRpc(
           },
           serverInfo: {
             name: "noxus-luizart-reports",
-            version: "1.1.0",
+            version: "1.2.0",
           },
           instructions:
             "Conector do estúdio Noxus Luizart. Use get_daily_briefing para relatórios e get_appointment_checkout_preview antes de update_appointment_status ou checkout_appointment. Apresente apenas o primeiro nome dos clientes conforme retornado pela API.",
