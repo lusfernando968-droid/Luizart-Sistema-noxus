@@ -30,6 +30,15 @@ import {
   type CheckoutDatabaseAdapter,
   type CheckoutInventoryDetails,
 } from "../../supabase/functions/luizart-muse-api/checkout.ts";
+import {
+  performAddTransaction,
+  performRegisterRevenue,
+  type FinanceBoxRow,
+  type FinanceCategoryRow,
+  type FinanceDistributionRow,
+  type FinanceWalletRow,
+  type FinancasDatabaseAdapter,
+} from "../../supabase/functions/luizart-muse-api/financas.ts";
 import { handleMcpJsonRpc } from "../../supabase/functions/luizart-muse-api/mcp.ts";
 
 function makeSampleDataset(): StudioDataset {
@@ -320,6 +329,71 @@ function createInMemoryCheckoutAdapter() {
   };
 
   return { db, clients, appointments, inventory, financials, movements, mentorshipSyncs };
+}
+
+function createInMemoryFinancasAdapter(opts?: {
+  distributions?: FinanceDistributionRow[];
+}) {
+  const wallets: FinanceWalletRow[] = [
+    { id: "mrt5podkpp2fe", name: "Estúdio", color: "#e74c3c", type: "wallet", archived: false },
+    { id: "mrt4jgx701ga3", name: "Pessoal", color: "#3498db", type: "wallet", archived: false },
+    { id: "mrt4jlze8j8h4", name: "Investimento", color: "#27ae60", type: "wallet", archived: false },
+    { id: "mrvz4ghco65hf", name: "Transporte", color: "#f39c12", type: "wallet", archived: false },
+  ];
+  const categories: FinanceCategoryRow[] = [
+    { id: "c_alimentacao", name: "Alimentação", type: "expense" },
+    { id: "c_transporte", name: "Transporte", type: "expense" },
+    { id: "c_outros_exp", name: "Outros", type: "expense" },
+    { id: "c_salario", name: "Salário", type: "income" },
+    { id: "c_faturamento", name: "Faturamento", type: "income" },
+    { id: "c_outros_inc", name: "Outros", type: "income" },
+  ];
+  const distributions: FinanceDistributionRow[] = opts?.distributions ?? [
+    { id: "d1", wallet_id: "mrt5podkpp2fe", percentage: 40 },
+    { id: "d2", wallet_id: "mrt4jgx701ga3", percentage: 35 },
+    { id: "d3", wallet_id: "mrt4jlze8j8h4", percentage: 25 },
+  ];
+  const boxes: FinanceBoxRow[] = [
+    { id: "box-bitcoin", wallet_id: "mrt4jlze8j8h4", name: "Bitcoin", percentage: 10 },
+    { id: "box-casa", wallet_id: "mrt4jlze8j8h4", name: "Casa", percentage: 20 },
+    { id: "box-cofrinho", wallet_id: "mrt4jlze8j8h4", name: "Cofrinho mercado pago", percentage: 50 },
+    { id: "box-dentista", wallet_id: "mrt4jlze8j8h4", name: "Dentista", percentage: 20 },
+    { id: "box-estoque", wallet_id: "mrt5podkpp2fe", name: "Estoque", percentage: 20 },
+    { id: "box-marketing", wallet_id: "mrt5podkpp2fe", name: "Marketing", percentage: 0 },
+    { id: "box-emergencia", wallet_id: "mrt4jgx701ga3", name: "Fundo de emergência", percentage: 10 },
+  ];
+  const transactions: Array<Record<string, unknown>> = [];
+  const billings: Array<Record<string, unknown>> = [];
+  const boxTransactions: Array<Record<string, unknown>> = [];
+
+  const db: FinancasDatabaseAdapter = {
+    async getFinanceWallets() {
+      return wallets;
+    },
+    async getFinanceCategories() {
+      return categories;
+    },
+    async getFinanceDistributions() {
+      return distributions;
+    },
+    async getFinanceBoxes() {
+      return boxes;
+    },
+    async insertFinanceTransaction(fields) {
+      transactions.push({ ...fields });
+      return String(fields.id ?? "");
+    },
+    async insertBilling(fields) {
+      billings.push({ ...fields });
+      return String(fields.id ?? "");
+    },
+    async insertBoxTransaction(fields) {
+      boxTransactions.push({ ...fields });
+      return String(fields.id ?? "");
+    },
+  };
+
+  return { db, wallets, categories, distributions, boxes, transactions, billings, boxTransactions };
 }
 
 describe("Privacy & Brazil Timezone guards", () => {
@@ -689,6 +763,125 @@ describe("Muse confirmation & complete checkout workflows", () => {
   });
 });
 
+describe("Finanças: add_transaction & register_revenue", () => {
+  const fixedNow = new Date("2026-12-11T15:00:00Z"); // 12:00 BRT
+
+  it("lança despesa com padrões (Pessoal + Outros) e entrada com carteira/categoria nomeadas", async () => {
+    const { db, transactions } = createInMemoryFinancasAdapter();
+
+    const expense = await performAddTransaction(db, { amount: 50, description: "Mercado" }, fixedNow);
+    expect(expense.ok).toBe(true);
+    expect(expense.type).toBe("expense");
+    expect(expense.date).toBe("2026-12-11");
+    expect(expense.wallet_name).toBe("Pessoal");
+    expect(expense.category_name).toBe("Outros");
+    expect(transactions).toHaveLength(1);
+    expect(transactions[0]).toMatchObject({
+      type: "expense",
+      amount: 50,
+      wallet_id: "mrt4jgx701ga3",
+      category_id: "c_outros_exp",
+      description: "Mercado",
+    });
+
+    const income = await performAddTransaction(
+      db,
+      { type: "income", amount: 5000, wallet_name: "estudio", category_name: "salário" },
+      fixedNow
+    );
+    expect(income.wallet_name).toBe("Estúdio");
+    expect(income.category_name).toBe("Salário");
+    expect(transactions).toHaveLength(2);
+  });
+
+  it("rejeita valor inválido, carteira desconhecida e categoria de tipo errado", async () => {
+    const { db } = createInMemoryFinancasAdapter();
+    await expect(performAddTransaction(db, { amount: 0 })).rejects.toThrow(/maior que zero/i);
+    await expect(performAddTransaction(db, { amount: -10 })).rejects.toThrow(/maior que zero/i);
+    await expect(
+      performAddTransaction(db, { amount: 50, wallet_name: "Carteira X" })
+    ).rejects.toThrow(/não encontrada/i);
+    await expect(
+      performAddTransaction(db, { amount: 50, category_name: "Inexistente" })
+    ).rejects.toThrow(/não encontrada/i);
+    // Salário é categoria de entrada, não de despesa
+    await expect(
+      performAddTransaction(db, { amount: 50, category_name: "Salário" })
+    ).rejects.toThrow(/não encontrada/i);
+  });
+
+  it("registra faturamento de R$ 1.000 com distribuição 40/35/25 e cascata pras caixinhas", async () => {
+    const { db, transactions, billings, boxTransactions } = createInMemoryFinancasAdapter();
+
+    const res = await performRegisterRevenue(db, { amount: 1000, description: "Semana" }, fixedNow);
+    expect(res.ok).toBe(true);
+    expect(res.amount).toBe(1000);
+    expect(res.date).toBe("2026-12-11");
+    expect(res.distributed).toBe(1000);
+    expect(res.undistributed).toBe(0);
+    expect(res.distributions).toEqual([
+      { wallet_id: "mrt5podkpp2fe", wallet_name: "Estúdio", percentage: 40, amount: 400 },
+      { wallet_id: "mrt4jgx701ga3", wallet_name: "Pessoal", percentage: 35, amount: 350 },
+      { wallet_id: "mrt4jlze8j8h4", wallet_name: "Investimento", percentage: 25, amount: 250 },
+    ]);
+
+    expect(billings).toHaveLength(1);
+    expect(billings[0]).toMatchObject({ amount: 1000, description: "Semana" });
+    // jsonb no mesmo formato do app: chaves wallet_id/percentage/amount
+    expect(billings[0].distributions).toEqual([
+      { wallet_id: "mrt5podkpp2fe", percentage: 40, amount: 400 },
+      { wallet_id: "mrt4jgx701ga3", percentage: 35, amount: 350 },
+      { wallet_id: "mrt4jlze8j8h4", percentage: 25, amount: 250 },
+    ]);
+
+    expect(transactions).toHaveLength(3);
+    expect(
+      transactions.every(
+        (t) =>
+          t.type === "income" && t.category_id === "c_faturamento" && t.billing_id === res.billing_id
+      )
+    ).toBe(true);
+
+    // Cascata: Investimento (250) → Bitcoin 25, Casa 50, Cofrinho 125, Dentista 50;
+    // Estúdio (400) → Estoque 80; Pessoal (350) → Fundo 35; Marketing 0% ignorado.
+    expect(boxTransactions).toHaveLength(6);
+    const byBox = new Map(boxTransactions.map((b) => [b.box_id, b.amount]));
+    expect(byBox.get("box-bitcoin")).toBe(25);
+    expect(byBox.get("box-casa")).toBe(50);
+    expect(byBox.get("box-cofrinho")).toBe(125);
+    expect(byBox.get("box-dentista")).toBe(50);
+    expect(byBox.get("box-estoque")).toBe(80);
+    expect(byBox.get("box-emergencia")).toBe(35);
+    expect(boxTransactions.every((b) => b.type === "in" && b.billing_id === res.billing_id)).toBe(true);
+  });
+
+  it("deixa resto não distribuído quando a soma das regras é menor que 100", async () => {
+    const { db } = createInMemoryFinancasAdapter({
+      distributions: [
+        { id: "d1", wallet_id: "mrt5podkpp2fe", percentage: 40 },
+        { id: "d2", wallet_id: "mrt4jgx701ga3", percentage: 35 },
+      ],
+    });
+    const res = await performRegisterRevenue(db, { amount: 1000 }, fixedNow);
+    expect(res.distributed).toBe(750);
+    expect(res.undistributed).toBe(250);
+    expect(res.distributions).toHaveLength(2);
+  });
+
+  it("rejeita faturamento sem regras, com soma maior que 100 e valor inválido", async () => {
+    const noRules = createInMemoryFinancasAdapter({ distributions: [] });
+    await expect(performRegisterRevenue(noRules.db, { amount: 100 })).rejects.toThrow(/nenhuma regra/i);
+    const over = createInMemoryFinancasAdapter({
+      distributions: [
+        { id: "d1", wallet_id: "mrt5podkpp2fe", percentage: 70 },
+        { id: "d2", wallet_id: "mrt4jgx701ga3", percentage: 40 },
+      ],
+    });
+    await expect(performRegisterRevenue(over.db, { amount: 100 })).rejects.toThrow(/100%/);
+    await expect(performRegisterRevenue(noRules.db, { amount: 0 })).rejects.toThrow(/maior que zero/i);
+  });
+});
+
 describe("MCP protocol & scope isolation", () => {
   it("blocks write tools for read-only keys and executes them for write:agenda_checkout keys", async () => {
     const dataset = makeSampleDataset();
@@ -719,18 +912,21 @@ describe("MCP protocol & scope isolation", () => {
             inventoryItems: dataset.inventoryItems,
           }),
         checkoutDb: db,
+        financasDb: createInMemoryFinancasAdapter().db,
       }
     );
     expect((forbiddenRes.body as { error: { code: number } }).error.code).toBe(-32003);
 
-    // Key with write:agenda_checkout sees all 11 tools and can run update_appointment_status
+    // Key with write:agenda_checkout sees all 13 tools and can run update_appointment_status
     const listRes = await handleMcpJsonRpc(
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
       async () => dataset
     );
     const tools = (listRes.body as { result: { tools: Array<{ name: string }> } }).result.tools;
-    expect(tools.length).toBe(11);
+    expect(tools.length).toBe(13);
     expect(tools.map((t) => t.name)).toContain("create_appointment");
+    expect(tools.map((t) => t.name)).toContain("add_transaction");
+    expect(tools.map((t) => t.name)).toContain("register_revenue");
 
     const writeRes = await handleMcpJsonRpc(
       {
@@ -756,6 +952,7 @@ describe("MCP protocol & scope isolation", () => {
             inventoryItems: dataset.inventoryItems,
           }),
         checkoutDb: db,
+        financasDb: createInMemoryFinancasAdapter().db,
       }
     );
     const structured = (
@@ -763,6 +960,88 @@ describe("MCP protocol & scope isolation", () => {
     ).result.structuredContent;
     expect(structured.ok).toBe(true);
     expect(structured.new_status).toBe("Confirmado");
+  });
+
+  it("blocks finance tools for agenda-only keys and executes them for write:financas keys", async () => {
+    const dataset = makeSampleDataset();
+    const { db: financasDb, transactions } = createInMemoryFinancasAdapter();
+
+    const loadCheckoutPreview = async (date?: string) =>
+      buildAppointmentCheckoutPreview({
+        date,
+        clients: dataset.clients,
+        appointments: dataset.appointments,
+        inventoryItems: dataset.inventoryItems,
+      });
+
+    // Key with only write:agenda_checkout cannot run add_transaction
+    const forbiddenFin = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "add_transaction",
+          arguments: { amount: 50, description: "Mercado" },
+        },
+      },
+      {
+        scopes: ["read:reports", "write:agenda_checkout"],
+        loadDataset: async () => dataset,
+        loadCheckoutPreview,
+        checkoutDb: createInMemoryCheckoutAdapter().db,
+        financasDb,
+      }
+    );
+    expect((forbiddenFin.body as { error: { code: number } }).error.code).toBe(-32003);
+
+    // Key with write:financas runs add_transaction and register_revenue
+    const ctx = {
+      scopes: ["read:reports", "write:financas"],
+      loadDataset: async () => dataset,
+      loadCheckoutPreview,
+      checkoutDb: createInMemoryCheckoutAdapter().db,
+      financasDb,
+    };
+    const addRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: {
+          name: "add_transaction",
+          arguments: { amount: 50, description: "Mercado" },
+        },
+      },
+      ctx
+    );
+    const addStructured = (
+      addRes.body as { result: { structuredContent: { ok: boolean; wallet_name: string } } }
+    ).result.structuredContent;
+    expect(addStructured.ok).toBe(true);
+    expect(addStructured.wallet_name).toBe("Pessoal");
+    expect(transactions).toHaveLength(1);
+
+    const revRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: {
+          name: "register_revenue",
+          arguments: { amount: 1000, description: "Semana" },
+        },
+      },
+      ctx
+    );
+    const revStructured = (
+      revRes.body as {
+        result: { structuredContent: { ok: boolean; distributed: number; undistributed: number } };
+      }
+    ).result.structuredContent;
+    expect(revStructured.ok).toBe(true);
+    expect(revStructured.distributed).toBe(1000);
+    expect(revStructured.undistributed).toBe(0);
   });
 
   it("serves schedule overview cleanly via MCP", async () => {

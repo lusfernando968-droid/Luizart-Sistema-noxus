@@ -13,6 +13,17 @@ import {
   type CreateAppointmentInput,
   type UpdateStatusInput,
 } from "./checkout.ts";
+import {
+  performAddTransaction,
+  performRegisterRevenue,
+  type AddTransactionInput,
+  type FinanceBoxRow,
+  type FinanceCategoryRow,
+  type FinanceDistributionRow,
+  type FinanceWalletRow,
+  type FinancasDatabaseAdapter,
+  type RegisterRevenueInput,
+} from "./financas.ts";
 import { handleMcpJsonRpc } from "./mcp.ts";
 import {
   buildClientsSummary,
@@ -242,6 +253,66 @@ function createCheckoutAdapter(supabaseAdmin: SupabaseSchemaClient): CheckoutDat
   };
 }
 
+function createFinancasAdapter(supabasePublic: SupabaseSchemaClient): FinancasDatabaseAdapter {
+  return {
+    async getFinanceWallets() {
+      const { data, error } = await supabasePublic
+        .from("wallets")
+        .select("id, name, color, type, archived");
+      if (error) throw new Error(error.message);
+      return (data as FinanceWalletRow[]) || [];
+    },
+    async getFinanceCategories() {
+      const { data, error } = await supabasePublic
+        .from("categories")
+        .select("id, name, type");
+      if (error) throw new Error(error.message);
+      return (data as FinanceCategoryRow[]) || [];
+    },
+    async getFinanceDistributions() {
+      const { data, error } = await supabasePublic
+        .from("distributions")
+        .select("id, wallet_id, percentage");
+      if (error) throw new Error(error.message);
+      return (data as FinanceDistributionRow[]) || [];
+    },
+    async getFinanceBoxes() {
+      const { data, error } = await supabasePublic
+        .from("boxes")
+        .select("id, wallet_id, name, percentage");
+      if (error) throw new Error(error.message);
+      return (data as FinanceBoxRow[]) || [];
+    },
+    async insertFinanceTransaction(fields: Record<string, unknown>) {
+      const { data, error } = await supabasePublic
+        .from("transactions")
+        .insert([fields])
+        .select("id")
+        .single();
+      if (error) throw new Error(error.message);
+      return (data as { id?: string } | null)?.id ?? null;
+    },
+    async insertBilling(fields: Record<string, unknown>) {
+      const { data, error } = await supabasePublic
+        .from("billings")
+        .insert([fields])
+        .select("id")
+        .single();
+      if (error) throw new Error(error.message);
+      return (data as { id?: string } | null)?.id ?? null;
+    },
+    async insertBoxTransaction(fields: Record<string, unknown>) {
+      const { data, error } = await supabasePublic
+        .from("box_transactions")
+        .insert([fields])
+        .select("id")
+        .single();
+      if (error) throw new Error(error.message);
+      return (data as { id?: string } | null)?.id ?? null;
+    },
+  };
+}
+
 async function fetchCheckoutPreview(supabaseAdmin: SupabaseSchemaClient, date?: string) {
   const [clientsRes, apptsRes, inventoryRes] = await Promise.all([
     supabaseAdmin
@@ -294,6 +365,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
     db: { schema: "luizart" },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  // O app Financeiro usa o schema public do mesmo projeto Supabase,
+  // enquanto o Noxus usa o schema luizart: segundo cliente, mesmo service_role.
+  const supabasePublic = createClient(supabaseUrl, serviceRoleKey, {
+    db: { schema: "public" },
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
@@ -508,6 +586,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   }
 
   const checkoutDb = createCheckoutAdapter(supabaseAdmin as unknown as SupabaseSchemaClient);
+  const financasDb = createFinancasAdapter(supabasePublic as unknown as SupabaseSchemaClient);
   const loadDataset = () => fetchStudioDataset(supabaseAdmin as unknown as SupabaseLikeClient);
 
   // REST write endpoints (require write:agenda_checkout scope)
@@ -567,6 +646,56 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
+  // REST write endpoints Finanças (require write:financas scope)
+  if (
+    req.method === "POST" &&
+    (subPath === "/add-transaction" || subPath === "/register-revenue")
+  ) {
+    if (!keyRow.scopes.includes("write:financas")) {
+      await writeAudit({
+        keyId: keyRow.id,
+        keyPrefix: keyRow.key_prefix,
+        transport: "rest",
+        action: `forbidden:${subPath}`,
+        statusCode: 403,
+      });
+      return jsonResponse({ error: "Chave sem permissão write:financas." }, 403);
+    }
+
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return jsonResponse({ error: "JSON inválido." }, 400);
+    }
+
+    try {
+      const result =
+        subPath === "/add-transaction"
+          ? await performAddTransaction(financasDb, body as AddTransactionInput)
+          : await performRegisterRevenue(financasDb, body as RegisterRevenueInput);
+
+      await writeAudit({
+        keyId: keyRow.id,
+        keyPrefix: keyRow.key_prefix,
+        transport: "rest",
+        action: `POST ${subPath}`,
+        statusCode: 200,
+      });
+      return jsonResponse(result, 200);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Erro ao processar operação";
+      await writeAudit({
+        keyId: keyRow.id,
+        keyPrefix: keyRow.key_prefix,
+        transport: "rest",
+        action: `error:${subPath}`,
+        statusCode: 400,
+      });
+      return jsonResponse({ ok: false, error: msg }, 400);
+    }
+  }
+
   // MCP Streamable HTTP endpoint (POST /mcp or POST /)
   if (req.method === "POST" && (subPath === "/mcp" || subPath === "/")) {
     let parsedBody: unknown;
@@ -593,6 +722,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         loadCheckoutPreview: (date?: string) =>
           fetchCheckoutPreview(supabaseAdmin as unknown as SupabaseSchemaClient, date),
         checkoutDb,
+        financasDb,
       });
       await writeAudit({
         keyId: keyRow.id,
