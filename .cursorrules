@@ -36,3 +36,16 @@ Como existe outro projeto chamado "Noxus" no mesmo banco de dados, estabelecemos
 - A IA DEVE fazer um commit e um push no GitHub CONSTANTEMENTE (a cada pequena modificação que der certo), mantendo-se sempre na mesma branch ('missão' atual) até o fechamento dela.
 - Isso cria 'pontos de salvamento'. Se a próxima alteração der ruim, basta voltar no commit anterior sem perder a branch inteira.
 - Nenhuma resposta da IA deve ser concluída sem antes ter 'salvado' (commit + push) o progresso no GitHub, garantindo a paz de espírito do chefe.
+
+## API Externa de Relatórios e Segurança (Muse IA / MCP)
+- **Onde fica**: Supabase Edge Function `luizart-muse-api` (`supabase/functions/luizart-muse-api/`), publicada em `https://wrwjsqizpiutfoheriuv.supabase.co/functions/v1/luizart-muse-api` (MCP em `/mcp` e REST em `/briefing`, `/agenda`, `/financial`, `/clients`, `/inventory`, `/courses`, `/strategy`).
+- **Tabelas de Segurança (Schema `luizart`)**:
+  - `luizart.luizart_muse_api_keys` (guarda apenas prefixo e hash SHA-256 do token Bearer `nlz_live_...`, nunca o segredo puro).
+  - `luizart.luizart_muse_audit_logs` (registra acessos, status HTTP, ação, duração e IP anonimizado por hash).
+  - Ambas possuem **RLS ativado** e acesso totalmente revogado (`REVOKE ALL`) para `anon` e `authenticated`; somente a Edge Function via `service_role` pode consultá-las.
+- **Regras Rígidas da API**:
+  1. **Somente Leitura**: Nunca adicionar ferramentas de criação, edição ou exclusão para a IA na `luizart-muse-api`.
+  2. **Privacidade / Zero PII**: Nunca usar `select('*')` na API. É proibido expor CPF, RG, telefone, e-mail, Instagram, data de nascimento, respostas de anamnese ou descrições privadas do financeiro. Em listagens de agenda/mentoria, passar obrigatoriamente por `privacy.ts` para retornar **apenas o primeiro nome** (com inicial do segundo nome só em caso de homônimo no mesmo dia).
+  3. **Proteção de Tokens**: Aceitar token apenas via header (`Authorization: Bearer ...` ou `x-api-key`), rejeitando tokens na URL (`?token=`). Nunca salvar o token no código-fonte, no `localStorage` ou no GitHub; usar o painel de **Configurações** para testar ou rotacionar a chave.
+  4. **Fuso Horário e Proteção contra Abuso**: Cálculos de "hoje", "amanhã" e "mês atual" devem usar obrigatoriamente `America/Sao_Paulo` (`privacy.ts`). Manter rate limit por chave e bloqueio temporário para tentativas `401` repetidas.
+  5. **Alerta de Banco Existente**: As tabelas antigas do app no schema `luizart` ainda estão com RLS desativado no Supabase; ao migrar o login para Supabase Auth futuramente, ativar políticas RLS adequadas sem quebrar o app em produção.

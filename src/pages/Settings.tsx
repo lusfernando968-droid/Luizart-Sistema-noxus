@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
 import { Settings as SettingsIcon, UserPlus, Users, Trash2 } from "lucide-react";
+import { MuseIntegrationCard } from "@/components/settings/MuseIntegrationCard";
 import {
   Dialog,
   DialogContent,
@@ -104,21 +105,23 @@ const Settings = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="page-header flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="page-title flex items-center gap-2">
-            <SettingsIcon className="w-8 h-8 text-primary" /> Configuração do Sistema
+            <SettingsIcon className="w-7 h-7 text-primary" /> Configurações
           </h1>
-          <p className="page-subtitle">Gerencie as preferências gerais e cadastros auxiliares do sistema</p>
+          <p className="page-subtitle">Preferências gerais e integrações do sistema</p>
         </div>
       </div>
+
+      <MuseIntegrationCard />
 
       <div className="bg-card rounded-xl border shadow-sm text-foreground overflow-hidden">
         <div className="p-6 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-2 text-primary font-semibold">
             <Users className="w-5 h-5" /> Tatuadores Parceiros (Indicações)
           </div>
-          <Button onClick={() => setIsAddModalOpen(true)} className="gap-2 bg-primary text-primary-foreground font-bold shadow-md">
+          <Button onClick={() => setIsAddModalOpen(true)} className="w-full sm:w-auto gap-2 bg-primary text-primary-foreground font-bold shadow-md">
             <UserPlus className="h-4 w-4" />
             Adicionar Parceiro
           </Button>
