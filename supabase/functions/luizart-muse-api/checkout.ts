@@ -90,7 +90,7 @@ export interface CheckoutDatabaseAdapter {
   getAppointmentsByDate(date: string): Promise<CheckoutAppointmentDetails[]>;
   getAgendaBlocksByDate(date: string): Promise<AgendaBlockRow[]>;
   getInventoryItems(): Promise<CheckoutInventoryDetails[]>;
-  hasNonProductFinancialForAppointment(appointmentId: string): Promise<boolean>;
+  hasFinalSessionFinancialForAppointment(appointmentId: string): Promise<boolean>;
   updateAppointment(id: string, fields: Record<string, unknown>): Promise<void>;
   updateMentorshipMeetingByAppointment(
     appointmentId: string,
@@ -100,6 +100,30 @@ export interface CheckoutDatabaseAdapter {
   updateClientBarter(clientId: string, fields: Record<string, unknown>): Promise<void>;
   updateInventoryQuantity(itemId: string, quantity: number, updatedAt: string): Promise<void>;
   insertInventoryMovement(fields: Record<string, unknown>): Promise<void>;
+}
+
+/**
+ * Distinguishes an actual final session checkout transaction from a booking deposit ("Sinal")
+ * or additional product sale, including legacy rows where `category` may be null.
+ */
+export function isFinalSessionTransaction(tx: {
+  type?: string | null;
+  category?: string | null;
+  description?: string | null;
+}): boolean {
+  if (tx.type && tx.type !== "entrada") return false;
+  const cat = (tx.category || "").trim().toLowerCase();
+  if (cat === "sinal" || cat === "produto") return false;
+  if (cat === "tatuagem" || cat === "mentoria") return true;
+
+  const desc = (tx.description || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+  if (/\bsinal\b|sinal de/.test(desc)) return false;
+  if (desc.startsWith("produtos adicionais")) return false;
+  return /sessao/.test(desc);
 }
 
 const UUID_REGEX =
@@ -658,10 +682,10 @@ export async function performCheckoutAppointment(
   }
 
   if (input.checkout_status === "Recebido") {
-    const alreadyHasFinancial = await db.hasNonProductFinancialForAppointment(appt.id);
-    if (alreadyHasFinancial) {
+    const alreadyHasFinalSession = await db.hasFinalSessionFinancialForAppointment(appt.id);
+    if (alreadyHasFinalSession) {
       throw new Error(
-        "Já existe um lançamento financeiro de sessão para este agendamento. Baixa bloqueada para evitar duplicidade."
+        "Já existe um lançamento financeiro de conclusão de sessão para este agendamento. Baixa bloqueada para evitar duplicidade."
       );
     }
   }

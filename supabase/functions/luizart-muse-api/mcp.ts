@@ -431,7 +431,7 @@ export async function handleMcpJsonRpc(
             getAppointmentsByDate: async () => [],
             getAgendaBlocksByDate: async () => [],
             getInventoryItems: async () => [],
-            hasNonProductFinancialForAppointment: async () => false,
+            hasFinalSessionFinancialForAppointment: async () => false,
             updateAppointment: async () => {},
             updateMentorshipMeetingByAppointment: async () => {},
             insertFinancialTransaction: async () => null,

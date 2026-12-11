@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   buildAppointmentCheckoutPreview,
+  isFinalSessionTransaction,
   performCheckoutAppointment,
   performUpdateAppointmentStatus,
   type CheckoutAppointmentDetails,
@@ -141,14 +142,20 @@ function createCheckoutAdapter(supabaseAdmin: SupabaseSchemaClient): CheckoutDat
       return (data as CheckoutInventoryDetails[]) || [];
     },
 
-    async hasNonProductFinancialForAppointment(appointmentId: string) {
+    async hasFinalSessionFinancialForAppointment(appointmentId: string) {
       const { data, error } = await supabaseAdmin
         .from("financial_transactions")
-        .select("id, category")
+        .select("id, type, category, description")
         .eq("appointment_id", appointmentId);
       if (error) throw new Error(error.message);
-      const rows = (data as Array<{ id: string; category: string | null }>) || [];
-      return rows.some((r) => r.category !== "produto");
+      const rows =
+        (data as Array<{
+          id: string;
+          type: string | null;
+          category: string | null;
+          description: string | null;
+        }>) || [];
+      return rows.some((r) => isFinalSessionTransaction(r));
     },
 
     async updateAppointment(id: string, fields: Record<string, unknown>) {

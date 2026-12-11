@@ -20,6 +20,7 @@ import {
 } from "../../supabase/functions/luizart-muse-api/reports.ts";
 import {
   buildAppointmentCheckoutPreview,
+  isFinalSessionTransaction,
   performCheckoutAppointment,
   performUpdateAppointmentStatus,
   validateSafeHttpsLink,
@@ -272,9 +273,15 @@ function createInMemoryCheckoutAdapter() {
     async getInventoryItems() {
       return inventory;
     },
-    async hasNonProductFinancialForAppointment(appointmentId) {
+    async hasFinalSessionFinancialForAppointment(appointmentId) {
       return financials.some(
-        (f) => f.appointment_id === appointmentId && f.category !== "produto"
+        (f) =>
+          f.appointment_id === appointmentId &&
+          isFinalSessionTransaction({
+            type: typeof f.type === "string" ? f.type : null,
+            category: typeof f.category === "string" ? f.category : null,
+            description: typeof f.description === "string" ? f.description : null,
+          })
       );
     },
     async updateAppointment(id, fields) {
@@ -522,6 +529,56 @@ describe("Muse confirmation & complete checkout workflows", () => {
         checkout_status: "Recebido",
       })
     ).rejects.toThrow(/duplicado/i);
+  });
+
+  it("allows Recebido checkout when appointment already has a legacy or modern deposit (Sinal) row", async () => {
+    const { db, financials } = createInMemoryCheckoutAdapter();
+
+    // Simulate legacy deposit row (category: null, description: "Sinal de Agendamento - ...")
+    financials.push({
+      id: "fin-deposit-legacy",
+      appointment_id: "22222222-2222-4222-8222-222222222222",
+      type: "entrada",
+      category: null,
+      description: "Sinal de Agendamento - Rodrigo Silva",
+      value: 50,
+    });
+
+    expect(
+      isFinalSessionTransaction({
+        type: "entrada",
+        category: null,
+        description: "Sinal de Agendamento - Rodrigo Silva",
+      })
+    ).toBe(false);
+    expect(
+      isFinalSessionTransaction({
+        type: "entrada",
+        category: "sinal",
+        description: "Sinal de Agendamento - Rodrigo Silva",
+      })
+    ).toBe(false);
+    expect(
+      isFinalSessionTransaction({
+        type: "entrada",
+        category: "tatuagem",
+        description: "Sessão de Tattoo - Rodrigo Silva (Pix)",
+      })
+    ).toBe(true);
+
+    const res = await performCheckoutAppointment(db, {
+      appointment_id: "22222222-2222-4222-8222-222222222222",
+      checkout_status: "Recebido",
+      received_value: 600,
+      payment_method: "Pix",
+    });
+    expect(res.ok).toBe(true);
+    expect(res.session_value).toBe(600);
+    // Both deposit + final session payment exist for the same appointment
+    const apptsFinRows = financials.filter(
+      (f) => f.appointment_id === "22222222-2222-4222-8222-222222222222"
+    );
+    expect(apptsFinRows.length).toBe(2);
   });
 
   it("handles Permuta checkout deducting session + products from client barter_balance", async () => {
