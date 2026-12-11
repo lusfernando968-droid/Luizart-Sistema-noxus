@@ -1,0 +1,818 @@
+import {
+  buildSafeClientNameMap,
+  getBrazilDateParts,
+  normalizeDateToIso,
+  sanitizeFreeText,
+} from "./privacy.ts";
+import type {
+  AgendaBlockRow,
+  AppointmentRow,
+  ClientRow,
+  InventoryItemRow,
+} from "./reports.ts";
+
+export const VALID_CHECKOUT_STATUSES = [
+  "Recebido",
+  "Permuta",
+  "Apenas Consulta",
+  "Para Remarcar",
+  "Cancelado",
+] as const;
+
+export type CheckoutStatus = (typeof VALID_CHECKOUT_STATUSES)[number];
+
+export const VALID_PAYMENT_METHODS = [
+  "Pix",
+  "Dinheiro",
+  "Cartão de Crédito",
+  "Cartão de Débito",
+] as const;
+
+export type PaymentMethod = (typeof VALID_PAYMENT_METHODS)[number];
+
+export const CLIENT_CANCELLATION_REASONS = [
+  "Imprevisto pessoal",
+  "Saúde",
+  "Financeiro",
+  "Não compareceu",
+  "Sem retorno",
+  "Desistência",
+  "Outro",
+] as const;
+
+export const STUDIO_CANCELLATION_REASONS = [
+  "Imprevisto / Saúde",
+  "Conflito de agenda",
+  "Falta de sinal",
+  "Projeto inviável",
+  "Outro",
+] as const;
+
+export interface CheckoutAppointmentDetails extends AppointmentRow {
+  deposit?: number | null;
+  additional_products?: unknown;
+  drive_link?: string | null;
+}
+
+export interface CheckoutClientDetails extends ClientRow {
+  barter_description?: string | null;
+  barter_balance?: number | null;
+  barter_history?: unknown;
+}
+
+export interface CheckoutInventoryDetails extends InventoryItemRow {
+  batch_number?: string | null;
+}
+
+export interface CheckoutProductInput {
+  item_id?: string;
+  product_name?: string;
+  quantity: number;
+}
+
+export interface ResolvedCheckoutProduct {
+  item_id: string;
+  name: string;
+  unit: string;
+  quantity: number;
+  unit_price: number;
+  total_price: number;
+  unit_cost: number;
+  previous_quantity: number;
+  new_quantity: number;
+  batch_number: string;
+  expiration_date: string | null;
+}
+
+export interface CheckoutDatabaseAdapter {
+  getAppointmentById(id: string): Promise<CheckoutAppointmentDetails | null>;
+  getClientById(id: string): Promise<CheckoutClientDetails | null>;
+  getAppointmentsByDate(date: string): Promise<CheckoutAppointmentDetails[]>;
+  getAgendaBlocksByDate(date: string): Promise<AgendaBlockRow[]>;
+  getInventoryItems(): Promise<CheckoutInventoryDetails[]>;
+  hasNonProductFinancialForAppointment(appointmentId: string): Promise<boolean>;
+  updateAppointment(id: string, fields: Record<string, unknown>): Promise<void>;
+  updateMentorshipMeetingByAppointment(
+    appointmentId: string,
+    fields: Record<string, unknown>
+  ): Promise<void>;
+  insertFinancialTransaction(fields: Record<string, unknown>): Promise<string | null>;
+  updateClientBarter(clientId: string, fields: Record<string, unknown>): Promise<void>;
+  updateInventoryQuantity(itemId: string, quantity: number, updatedAt: string): Promise<void>;
+  insertInventoryMovement(fields: Record<string, unknown>): Promise<void>;
+}
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_REGEX.test(value.trim());
+}
+
+export function validateSafeHttpsLink(raw: unknown): string {
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return "";
+  }
+  const trimmed = String(raw).trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Link do comprovante inválido. Informe uma URL https:// válida.");
+  }
+
+  if (parsed.protocol !== "https:") {
+    throw new Error("Por segurança, o link do comprovante deve usar HTTPS.");
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host.startsWith("10.") ||
+    host.startsWith("192.168.") ||
+    host.startsWith("169.254.")
+  ) {
+    throw new Error("Host inválido para link do comprovante.");
+  }
+
+  return trimmed.slice(0, 500);
+}
+
+export function validateTimeHm(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(trimmed);
+  return match ? `${match[1]}:${match[2]}` : null;
+}
+
+function toMinutes(timeHm: string): number {
+  const [h, m] = timeHm.split(":").map(Number);
+  return h * 60 + m;
+}
+
+function minutesToTimeHm(totalMinutes: number): string {
+  const wrapped = ((totalMinutes % 1440) + 1440) % 1440;
+  const h = String(Math.floor(wrapped / 60)).padStart(2, "0");
+  const m = String(wrapped % 60).padStart(2, "0");
+  return `${h}:${m}`;
+}
+
+export function intervalsOverlap(
+  startA: string,
+  endA: string,
+  startB: string,
+  endB: string
+): boolean {
+  const sA = toMinutes(startA);
+  const eA = toMinutes(endA);
+  const sB = toMinutes(startB);
+  const eB = toMinutes(endB);
+  return sA < eB && sB < eA;
+}
+
+export function validateCancellationFields(input: {
+  cancelled_by?: string;
+  cancellation_reason?: string;
+  cancellation_notes?: string;
+}): {
+  cancelled_by: "cliente" | "estudio";
+  cancellation_reason: string;
+  cancellation_notes: string | null;
+} {
+  const actor = input.cancelled_by;
+  if (actor !== "cliente" && actor !== "estudio") {
+    throw new Error("Informe quem cancelou a sessão: 'cliente' ou 'estudio'.");
+  }
+
+  const reason = (input.cancellation_reason || "").trim();
+  if (!reason) {
+    throw new Error("Selecione ou informe o motivo do cancelamento.");
+  }
+
+  const notes = (input.cancellation_notes || "").trim();
+  if (reason === "Outro" && !notes) {
+    throw new Error("Quando o motivo for 'Outro', descreva a observação do cancelamento.");
+  }
+
+  return {
+    cancelled_by: actor,
+    cancellation_reason: sanitizeFreeText(reason, 80),
+    cancellation_notes: notes ? sanitizeFreeText(notes, 200) : null,
+  };
+}
+
+export interface PreviewSessionItem {
+  appointment_id: string;
+  first_name: string;
+  date: string;
+  start_time: string;
+  end_time: string;
+  type: string;
+  status: string;
+  total_value: number;
+  deposit: number;
+  remaining_value: number;
+  is_barter: boolean;
+  barter_description: string;
+  barter_balance: number;
+  already_checked_out: boolean;
+  drive_link_saved: boolean;
+}
+
+export function buildAppointmentCheckoutPreview(params: {
+  date?: string;
+  clients: CheckoutClientDetails[];
+  appointments: CheckoutAppointmentDetails[];
+  inventoryItems: CheckoutInventoryDetails[];
+  now?: Date;
+}) {
+  const defaultDates = getBrazilDateParts(params.now);
+  const refDate = normalizeDateToIso(params.date) || defaultDates.today;
+
+  const clientMap = new Map(params.clients.map((c) => [c.id, c]));
+  const dayAppts = params.appointments
+    .filter((a) => normalizeDateToIso(a.date) === refDate)
+    .sort((a, b) => (a.start_time || "").localeCompare(b.start_time || ""));
+
+  const namedInputs = dayAppts
+    .map((a) => (a.client_id ? clientMap.get(a.client_id) : undefined))
+    .filter((c): c is CheckoutClientDetails => Boolean(c));
+  const safeNameMap = buildSafeClientNameMap(namedInputs);
+
+  const sessions: PreviewSessionItem[] = dayAppts.map((appt) => {
+    const client = appt.client_id ? clientMap.get(appt.client_id) : undefined;
+    const totalVal = Number(appt.value || 0);
+    const depositVal = Number(appt.deposit || 0);
+    return {
+      appointment_id: appt.id,
+      first_name: (appt.client_id && safeNameMap.get(appt.client_id)) || "Cliente",
+      date: refDate,
+      start_time: sanitizeFreeText(appt.start_time, 10) || "—",
+      end_time: sanitizeFreeText(appt.end_time, 10) || "—",
+      type: sanitizeFreeText(appt.type, 40) || "Tatuagem",
+      status: sanitizeFreeText(appt.status, 30) || "Agendado",
+      total_value: totalVal,
+      deposit: depositVal,
+      remaining_value: Math.max(0, Number((totalVal - depositVal).toFixed(2))),
+      is_barter: Boolean(client?.is_barter),
+      barter_description: sanitizeFreeText(client?.barter_description, 60),
+      barter_balance: Number(client?.barter_balance || 0),
+      already_checked_out: appt.status === "Concluído",
+      drive_link_saved: Boolean(appt.drive_link),
+    };
+  });
+
+  const sellableProducts = params.inventoryItems
+    .filter((item) => Boolean(item.is_sellable))
+    .map((item) => ({
+      item_id: item.id,
+      name: sanitizeFreeText(item.name, 60) || "Produto",
+      unit: sanitizeFreeText(item.unit, 15) || "un",
+      available_quantity: Number(item.quantity || 0),
+      sale_price: Number(item.sale_price || 0),
+    }));
+
+  return {
+    reference_date: refDate,
+    sessions_count: sessions.length,
+    sessions,
+    sellable_products: sellableProducts,
+    valid_checkout_statuses: VALID_CHECKOUT_STATUSES,
+    valid_payment_methods: VALID_PAYMENT_METHODS,
+    client_cancellation_reasons: CLIENT_CANCELLATION_REASONS,
+    studio_cancellation_reasons: STUDIO_CANCELLATION_REASONS,
+  };
+}
+
+export interface UpdateStatusInput {
+  appointment_id: string;
+  action: "confirm" | "reschedule" | "mark_to_reschedule" | "cancel";
+  new_date?: string;
+  new_start_time?: string;
+  new_end_time?: string;
+  confirm_on_reschedule?: boolean;
+  cancelled_by?: "cliente" | "estudio";
+  cancellation_reason?: string;
+  cancellation_notes?: string;
+}
+
+export async function performUpdateAppointmentStatus(
+  db: CheckoutDatabaseAdapter,
+  input: UpdateStatusInput
+) {
+  if (!isValidUuid(input.appointment_id)) {
+    throw new Error("appointment_id inválido (UUID esperado).");
+  }
+
+  const appt = await db.getAppointmentById(input.appointment_id);
+  if (!appt) {
+    throw new Error("Agendamento não encontrado.");
+  }
+
+  const client = appt.client_id ? await db.getClientById(appt.client_id) : null;
+  const safeNameMap = buildSafeClientNameMap(client ? [client] : []);
+  const firstName = (client && safeNameMap.get(client.id)) || "Cliente";
+
+  if (appt.status === "Concluído") {
+    throw new Error(
+      "Este agendamento já está concluído/baixado e não pode ter o status alterado por este comando."
+    );
+  }
+
+  let updateFields: Record<string, unknown> = {};
+  let newDate = normalizeDateToIso(appt.date) || appt.date;
+  let newStart = appt.start_time;
+  let newEnd = appt.end_time;
+  let nextStatus = appt.status || "Agendado";
+
+  switch (input.action) {
+    case "confirm": {
+      nextStatus = "Confirmado";
+      updateFields = {
+        status: nextStatus,
+        cancelled_by: null,
+        cancellation_reason: null,
+        cancellation_notes: null,
+        cancelled_at: null,
+      };
+      break;
+    }
+
+    case "mark_to_reschedule": {
+      nextStatus = "Para Remarcar";
+      updateFields = {
+        status: nextStatus,
+        cancelled_by: null,
+        cancellation_reason: null,
+        cancellation_notes: null,
+        cancelled_at: null,
+      };
+      break;
+    }
+
+    case "reschedule": {
+      const parsedDate = normalizeDateToIso(input.new_date);
+      const parsedStart = validateTimeHm(input.new_start_time);
+      if (!parsedDate || !parsedStart) {
+        throw new Error(
+          "Para reagendar, informe new_date (YYYY-MM-DD) e new_start_time (HH:MM)."
+        );
+      }
+
+      let parsedEnd = validateTimeHm(input.new_end_time);
+      if (!parsedEnd) {
+        const origStart = validateTimeHm(appt.start_time);
+        const origEnd = validateTimeHm(appt.end_time);
+        const duration =
+          origStart && origEnd
+            ? Math.max(30, toMinutes(origEnd) - toMinutes(origStart))
+            : 120;
+        parsedEnd = minutesToTimeHm(toMinutes(parsedStart) + duration);
+      }
+
+      if (toMinutes(parsedEnd) <= toMinutes(parsedStart)) {
+        throw new Error("O horário de término deve ser maior que o horário de início.");
+      }
+
+      const [blocks, sameDayAppts] = await Promise.all([
+        db.getAgendaBlocksByDate(parsedDate),
+        db.getAppointmentsByDate(parsedDate),
+      ]);
+
+      for (const block of blocks) {
+        if (block.all_day) {
+          throw new Error(
+            `Conflito: o dia ${parsedDate} possui bloqueio de agenda (${sanitizeFreeText(block.title, 40)}).`
+          );
+        }
+        const bStart = validateTimeHm(block.start_time);
+        const bEnd = validateTimeHm(block.end_time);
+        if (bStart && bEnd && intervalsOverlap(parsedStart, parsedEnd, bStart, bEnd)) {
+          throw new Error(
+            `Conflito com bloqueio de agenda (${sanitizeFreeText(block.title, 40)}: ${bStart}-${bEnd}).`
+          );
+        }
+      }
+
+      for (const other of sameDayAppts) {
+        if (other.id === appt.id || other.status === "Cancelado") continue;
+        const oStart = validateTimeHm(other.start_time);
+        const oEnd = validateTimeHm(other.end_time);
+        if (oStart && oEnd && intervalsOverlap(parsedStart, parsedEnd, oStart, oEnd)) {
+          throw new Error(
+            `Conflito de horário: já existe sessão marcada das ${oStart} às ${oEnd} em ${parsedDate}.`
+          );
+        }
+      }
+
+      newDate = parsedDate;
+      newStart = parsedStart;
+      newEnd = parsedEnd;
+      nextStatus = input.confirm_on_reschedule ? "Confirmado" : "Agendado";
+      updateFields = {
+        date: newDate,
+        start_time: newStart,
+        end_time: newEnd,
+        status: nextStatus,
+        cancelled_by: null,
+        cancellation_reason: null,
+        cancellation_notes: null,
+        cancelled_at: null,
+      };
+      break;
+    }
+
+    case "cancel": {
+      const cancelData = validateCancellationFields({
+        cancelled_by: input.cancelled_by,
+        cancellation_reason: input.cancellation_reason,
+        cancellation_notes: input.cancellation_notes,
+      });
+      nextStatus = "Cancelado";
+      updateFields = {
+        status: nextStatus,
+        ...cancelData,
+        cancelled_at: appt.cancelled_at || new Date().toISOString(),
+      };
+      break;
+    }
+
+    default:
+      throw new Error("Ação inválida para atualização de agendamento.");
+  }
+
+  await db.updateAppointment(appt.id, updateFields);
+
+  if (
+    input.action === "reschedule" &&
+    (appt.type === "Mentoria" || appt.type === "Mentoria 1 a 1")
+  ) {
+    await db.updateMentorshipMeetingByAppointment(appt.id, {
+      date: newDate,
+      start_time: newStart,
+    });
+  }
+
+  return {
+    ok: true,
+    appointment_id: appt.id,
+    client_first_name: firstName,
+    previous_status: appt.status || "Agendado",
+    new_status: nextStatus,
+    date: newDate,
+    start_time: newStart,
+    end_time: newEnd,
+  };
+}
+
+export interface CheckoutAppointmentInput {
+  appointment_id: string;
+  checkout_status: CheckoutStatus;
+  received_value?: number;
+  payment_method?: PaymentMethod;
+  drive_link?: string;
+  barter_description?: string;
+  products?: CheckoutProductInput[];
+  cancelled_by?: "cliente" | "estudio";
+  cancellation_reason?: string;
+  cancellation_notes?: string;
+}
+
+function resolveRequestedProducts(
+  requested: CheckoutProductInput[] | undefined,
+  inventory: CheckoutInventoryDetails[]
+): ResolvedCheckoutProduct[] {
+  if (!Array.isArray(requested) || requested.length === 0) {
+    return [];
+  }
+
+  const byId = new Map(inventory.map((i) => [i.id, i]));
+  const aggregatedQty = new Map<string, number>();
+
+  for (const req of requested) {
+    const qty = Number(req.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new Error("Quantidade de produto deve ser maior que zero.");
+    }
+
+    let matched: CheckoutInventoryDetails | undefined;
+    if (req.item_id) {
+      if (!isValidUuid(req.item_id)) {
+        throw new Error(`item_id de produto inválido: ${req.item_id}`);
+      }
+      matched = byId.get(req.item_id);
+      if (!matched) {
+        throw new Error(`Produto não encontrado no estoque (${req.item_id}).`);
+      }
+    } else if (req.product_name && req.product_name.trim()) {
+      const needle = req.product_name.trim().toLowerCase();
+      const sellable = inventory.filter((i) => i.is_sellable);
+      const exact = sellable.filter((i) => i.name.trim().toLowerCase() === needle);
+      const candidates =
+        exact.length > 0
+          ? exact
+          : sellable.filter((i) => i.name.trim().toLowerCase().includes(needle));
+
+      if (candidates.length === 0) {
+        throw new Error(`Produto vendável "${req.product_name}" não encontrado no estoque.`);
+      }
+      if (candidates.length > 1) {
+        throw new Error(
+          `Nome de produto ambíguo ("${req.product_name}"). Especifique o item_id exato.`
+        );
+      }
+      matched = candidates[0];
+    } else {
+      throw new Error("Informe item_id ou product_name para cada produto da baixa.");
+    }
+
+    aggregatedQty.set(matched.id, (aggregatedQty.get(matched.id) || 0) + qty);
+  }
+
+  const resolved: ResolvedCheckoutProduct[] = [];
+  for (const [itemId, totalQty] of aggregatedQty.entries()) {
+    const item = byId.get(itemId)!;
+    const available = Number(item.quantity || 0);
+    if (totalQty > available) {
+      throw new Error(
+        `Estoque insuficiente para ${item.name} (disponível: ${available} ${item.unit || "un"}).`
+      );
+    }
+
+    const unitPrice = Number(item.sale_price || 0);
+    const unitCost = Number(item.unit_cost || 0);
+    resolved.push({
+      item_id: item.id,
+      name: sanitizeFreeText(item.name, 60) || "Produto",
+      unit: sanitizeFreeText(item.unit, 15) || "un",
+      quantity: totalQty,
+      unit_price: unitPrice,
+      total_price: Number((totalQty * unitPrice).toFixed(2)),
+      unit_cost: unitCost,
+      previous_quantity: available,
+      new_quantity: Math.max(0, Number((available - totalQty).toFixed(4))),
+      batch_number: item.batch_number || "",
+      expiration_date: item.expiration_date || null,
+    });
+  }
+
+  return resolved;
+}
+
+export async function performCheckoutAppointment(
+  db: CheckoutDatabaseAdapter,
+  input: CheckoutAppointmentInput,
+  now: Date = new Date()
+) {
+  if (!isValidUuid(input.appointment_id)) {
+    throw new Error("appointment_id inválido (UUID esperado).");
+  }
+
+  if (!VALID_CHECKOUT_STATUSES.includes(input.checkout_status)) {
+    throw new Error(
+      `checkout_status inválido. Valores aceitos: ${VALID_CHECKOUT_STATUSES.join(", ")}.`
+    );
+  }
+
+  const appt = await db.getAppointmentById(input.appointment_id);
+  if (!appt) {
+    throw new Error("Agendamento não encontrado.");
+  }
+
+  const apptStatus =
+    input.checkout_status === "Recebido" ||
+    input.checkout_status === "Permuta" ||
+    input.checkout_status === "Apenas Consulta"
+      ? "Concluído"
+      : input.checkout_status === "Para Remarcar"
+      ? "Para Remarcar"
+      : "Cancelado";
+
+  if (
+    appt.status === "Concluído" &&
+    (input.checkout_status === "Recebido" ||
+      input.checkout_status === "Permuta" ||
+      input.checkout_status === "Apenas Consulta")
+  ) {
+    throw new Error(
+      "Esta sessão já recebeu baixa anteriormente. Para evitar lançamento financeiro ou abatimento duplicado, a operação foi bloqueada."
+    );
+  }
+
+  const paymentMethod: PaymentMethod = input.payment_method || "Pix";
+  if (input.checkout_status === "Recebido" && !VALID_PAYMENT_METHODS.includes(paymentMethod)) {
+    throw new Error(
+      `payment_method inválido. Valores aceitos: ${VALID_PAYMENT_METHODS.join(", ")}.`
+    );
+  }
+
+  const safeDriveLink = validateSafeHttpsLink(input.drive_link);
+
+  let cancellationPayload: Record<string, unknown> = {
+    cancelled_by: null,
+    cancellation_reason: null,
+    cancellation_notes: null,
+    cancelled_at: null,
+  };
+  if (apptStatus === "Cancelado") {
+    const validatedCancel = validateCancellationFields({
+      cancelled_by: input.cancelled_by,
+      cancellation_reason: input.cancellation_reason,
+      cancellation_notes: input.cancellation_notes,
+    });
+    cancellationPayload = {
+      ...validatedCancel,
+      cancelled_at: appt.cancelled_at || now.toISOString(),
+    };
+  }
+
+  const client = appt.client_id ? await db.getClientById(appt.client_id) : null;
+  const clientFullName = client?.name || "Cliente";
+  const safeNameMap = buildSafeClientNameMap(client ? [client] : []);
+  const clientFirstName = (client && safeNameMap.get(client.id)) || "Cliente";
+
+  const canSellProducts =
+    input.checkout_status === "Recebido" ||
+    input.checkout_status === "Permuta" ||
+    input.checkout_status === "Apenas Consulta";
+
+  const inventory = canSellProducts && input.products?.length ? await db.getInventoryItems() : [];
+  const resolvedProducts = canSellProducts
+    ? resolveRequestedProducts(input.products, inventory)
+    : [];
+
+  const defaultRemaining = Math.max(
+    0,
+    Number(appt.value || 0) - Number(appt.deposit || 0)
+  );
+  const sessionValue =
+    input.checkout_status === "Recebido" || input.checkout_status === "Permuta"
+      ? Number(
+          input.received_value !== undefined ? input.received_value : defaultRemaining
+        )
+      : 0;
+
+  if (!Number.isFinite(sessionValue) || sessionValue < 0 || sessionValue > 500000) {
+    throw new Error("Valor da sessão inválido (deve estar entre 0 e 500000).");
+  }
+
+  if (input.checkout_status === "Recebido") {
+    const alreadyHasFinancial = await db.hasNonProductFinancialForAppointment(appt.id);
+    if (alreadyHasFinancial) {
+      throw new Error(
+        "Já existe um lançamento financeiro de sessão para este agendamento. Baixa bloqueada para evitar duplicidade."
+      );
+    }
+  }
+
+  const todayBrt = getBrazilDateParts(now).today;
+  const productsTotal = Number(
+    resolvedProducts.reduce((sum, item) => sum + item.total_price, 0).toFixed(2)
+  );
+
+  const financialEntriesCreated: string[] = [];
+
+  // 1. Process additional products (financial + stock + movements)
+  if (resolvedProducts.length > 0) {
+    let productFinId: string | null = null;
+    if (input.checkout_status !== "Permuta" && productsTotal > 0) {
+      const productsSummary = resolvedProducts
+        .map((p) => `${p.quantity}x ${p.name}`)
+        .join(", ");
+      productFinId = await db.insertFinancialTransaction({
+        description: `Produtos Adicionais - ${clientFullName}: ${productsSummary}`,
+        type: "entrada",
+        value: productsTotal,
+        date: todayBrt,
+        status: "Pago",
+        category: "produto",
+        drive_link: safeDriveLink,
+        appointment_id: appt.id,
+      });
+      if (productFinId) financialEntriesCreated.push(productFinId);
+    }
+
+    const nowIso = now.toISOString();
+    for (const prod of resolvedProducts) {
+      await db.updateInventoryQuantity(prod.item_id, prod.new_quantity, nowIso);
+      await db.insertInventoryMovement({
+        item_id: prod.item_id,
+        item_name: prod.name,
+        movement_type: "saida",
+        quantity: prod.quantity,
+        previous_quantity: prod.previous_quantity,
+        new_quantity: prod.new_quantity,
+        unit_cost: prod.unit_cost,
+        total_cost: Number((prod.quantity * prod.unit_cost).toFixed(2)),
+        batch_number: prod.batch_number,
+        expiration_date: prod.expiration_date,
+        reason: `Venda na baixa — ${clientFullName}`,
+        financial_transaction_id: productFinId,
+      });
+    }
+  }
+
+  // 2. Update appointment record
+  const previousProducts = Array.isArray(appt.additional_products)
+    ? appt.additional_products
+    : [];
+  const storedProducts = resolvedProducts.map((p) => ({
+    item_id: p.item_id,
+    name: p.name,
+    unit: p.unit,
+    quantity: p.quantity,
+    unit_price: p.unit_price,
+    total_price: p.total_price,
+    unit_cost: p.unit_cost,
+  }));
+
+  const apptUpdate: Record<string, unknown> = {
+    status: apptStatus,
+    ...cancellationPayload,
+  };
+  if (storedProducts.length > 0) {
+    apptUpdate.additional_products = [...previousProducts, ...storedProducts];
+  }
+  if (safeDriveLink) {
+    apptUpdate.drive_link = safeDriveLink;
+  }
+
+  await db.updateAppointment(appt.id, apptUpdate);
+
+  // 3. Insert session revenue if Recebido
+  if (
+    input.checkout_status === "Recebido" &&
+    (sessionValue > 0 || resolvedProducts.length === 0)
+  ) {
+    const isMentoria =
+      clientFullName.toLowerCase().includes("mentoria") ||
+      String(appt.type || "").toLowerCase().includes("mentoria");
+    const sessionFinId = await db.insertFinancialTransaction({
+      description: `Sessão de Tattoo - ${clientFullName} (${paymentMethod})`,
+      type: "entrada",
+      value: sessionValue,
+      date: todayBrt,
+      status: "Pago",
+      category: isMentoria ? "mentoria" : "tatuagem",
+      drive_link: safeDriveLink,
+      appointment_id: appt.id,
+    });
+    if (sessionFinId) financialEntriesCreated.push(sessionFinId);
+  }
+
+  // 4. Deduct barter balance if Permuta
+  let barterBalanceAfter: number | null = null;
+  if (input.checkout_status === "Permuta" && appt.client_id && client) {
+    const currentBalance = Number(client.barter_balance || 0);
+    const deductAmount = Number((sessionValue + productsTotal).toFixed(2));
+    barterBalanceAfter = Number((currentBalance - deductAmount).toFixed(2));
+
+    const prodText =
+      resolvedProducts.length > 0
+        ? ` + ${resolvedProducts.map((p) => `${p.quantity}x ${p.name}`).join(", ")}`
+        : "";
+    const dateLabel = appt.date ? appt.date.split("-").reverse().join("/") : "Tatuagem";
+    const historyEntry = {
+      id: String(now.getTime()),
+      date: todayBrt,
+      type: "abatimento",
+      amount: -deductAmount,
+      balance_after: barterBalanceAfter,
+      note: `Baixa de sessão (${dateLabel})${prodText}`,
+    };
+    const prevHistory = Array.isArray(client.barter_history) ? client.barter_history : [];
+
+    await db.updateClientBarter(client.id, {
+      is_barter: true,
+      barter_description:
+        sanitizeFreeText(input.barter_description, 80) ||
+        client.barter_description ||
+        "Permuta",
+      barter_balance: barterBalanceAfter,
+      barter_history: [historyEntry, ...prevHistory],
+    });
+  }
+
+  return {
+    ok: true,
+    appointment_id: appt.id,
+    client_first_name: clientFirstName,
+    appointment_status: apptStatus,
+    checkout_status: input.checkout_status,
+    session_value: sessionValue,
+    products_total: productsTotal,
+    total_settled: Number((sessionValue + productsTotal).toFixed(2)),
+    payment_method: input.checkout_status === "Recebido" ? paymentMethod : null,
+    products_processed: resolvedProducts.map((p) => ({
+      name: p.name,
+      quantity: p.quantity,
+      unit: p.unit,
+      total_price: p.total_price,
+    })),
+    barter_balance_after: barterBalanceAfter,
+    drive_link_saved: Boolean(safeDriveLink),
+    drive_link: safeDriveLink || null,
+    financial_entries_created_count: financialEntriesCreated.length,
+  };
+}

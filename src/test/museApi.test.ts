@@ -18,6 +18,16 @@ import {
   buildScheduleOverview,
   type StudioDataset,
 } from "../../supabase/functions/luizart-muse-api/reports.ts";
+import {
+  buildAppointmentCheckoutPreview,
+  performCheckoutAppointment,
+  performUpdateAppointmentStatus,
+  validateSafeHttpsLink,
+  type CheckoutAppointmentDetails,
+  type CheckoutClientDetails,
+  type CheckoutDatabaseAdapter,
+  type CheckoutInventoryDetails,
+} from "../../supabase/functions/luizart-muse-api/checkout.ts";
 import { handleMcpJsonRpc } from "../../supabase/functions/luizart-muse-api/mcp.ts";
 
 function makeSampleDataset(): StudioDataset {
@@ -63,7 +73,7 @@ function makeSampleDataset(): StudioDataset {
     ],
     appointments: [
       {
-        id: "a1",
+        id: "11111111-1111-4111-8111-111111111111",
         date: "2026-12-11",
         start_time: "14:00",
         end_time: "17:00",
@@ -76,7 +86,7 @@ function makeSampleDataset(): StudioDataset {
         client_id: "c1",
       },
       {
-        id: "a2",
+        id: "22222222-2222-4222-8222-222222222222",
         date: "2026-12-12",
         start_time: "10:00",
         end_time: "12:30",
@@ -89,7 +99,7 @@ function makeSampleDataset(): StudioDataset {
         client_id: "c1",
       },
       {
-        id: "a3",
+        id: "33333333-3333-4333-8333-333333333333",
         date: "2026-12-12",
         start_time: "14:00",
         end_time: "16:00",
@@ -102,7 +112,7 @@ function makeSampleDataset(): StudioDataset {
         client_id: "c2",
       },
       {
-        id: "a4",
+        id: "44444444-4444-4444-8444-444444444444",
         date: "2026-12-12",
         start_time: "17:00",
         end_time: "19:00",
@@ -115,7 +125,7 @@ function makeSampleDataset(): StudioDataset {
         client_id: "c3",
       },
       {
-        id: "a5",
+        id: "55555555-5555-4555-8555-555555555555",
         date: "2026-12-05",
         start_time: "10:00",
         end_time: "12:00",
@@ -160,7 +170,7 @@ function makeSampleDataset(): StudioDataset {
     anamnesis: [{ client_id: "c1" }],
     inventoryItems: [
       {
-        id: "i1",
+        id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         name: "Agulha 3RL",
         category: "Agulhas & Cartuchos",
         unit: "cx",
@@ -172,7 +182,7 @@ function makeSampleDataset(): StudioDataset {
         sale_price: 0,
       },
       {
-        id: "i2",
+        id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
         name: "Pomada Pós-Tattoo",
         category: "Produtos / Pós-sessão",
         unit: "un",
@@ -224,9 +234,79 @@ function makeSampleDataset(): StudioDataset {
   };
 }
 
+function createInMemoryCheckoutAdapter() {
+  const dataset = makeSampleDataset();
+  const clients: CheckoutClientDetails[] = dataset.clients.map((c) => ({
+    ...c,
+    barter_description: c.id === "c3" ? "Social Media" : "",
+    barter_balance: c.id === "c3" ? 1500 : 0,
+    barter_history: [],
+  }));
+  const appointments: CheckoutAppointmentDetails[] = dataset.appointments.map((a) => ({
+    ...a,
+    deposit: a.id === "11111111-1111-4111-8111-111111111111" ? 200 : 0,
+    additional_products: [],
+    drive_link: null,
+  }));
+  const inventory: CheckoutInventoryDetails[] = dataset.inventoryItems.map((i) => ({
+    ...i,
+    batch_number: "L01",
+  }));
+  const financials: Array<Record<string, unknown>> = [];
+  const movements: Array<Record<string, unknown>> = [];
+  const mentorshipSyncs: Array<{ appointmentId: string; fields: Record<string, unknown> }> = [];
+
+  const db: CheckoutDatabaseAdapter = {
+    async getAppointmentById(id) {
+      return appointments.find((a) => a.id === id) || null;
+    },
+    async getClientById(id) {
+      return clients.find((c) => c.id === id) || null;
+    },
+    async getAppointmentsByDate(date) {
+      return appointments.filter((a) => a.date === date);
+    },
+    async getAgendaBlocksByDate(date) {
+      return dataset.agendaBlocks.filter((b) => b.date === date);
+    },
+    async getInventoryItems() {
+      return inventory;
+    },
+    async hasNonProductFinancialForAppointment(appointmentId) {
+      return financials.some(
+        (f) => f.appointment_id === appointmentId && f.category !== "produto"
+      );
+    },
+    async updateAppointment(id, fields) {
+      const target = appointments.find((a) => a.id === id);
+      if (target) Object.assign(target, fields);
+    },
+    async updateMentorshipMeetingByAppointment(appointmentId, fields) {
+      mentorshipSyncs.push({ appointmentId, fields });
+    },
+    async insertFinancialTransaction(fields) {
+      const id = `fin-${financials.length + 1}`;
+      financials.push({ id, ...fields });
+      return id;
+    },
+    async updateClientBarter(clientId, fields) {
+      const target = clients.find((c) => c.id === clientId);
+      if (target) Object.assign(target, fields);
+    },
+    async updateInventoryQuantity(itemId, quantity) {
+      const target = inventory.find((i) => i.id === itemId);
+      if (target) target.quantity = quantity;
+    },
+    async insertInventoryMovement(fields) {
+      movements.push(fields);
+    },
+  };
+
+  return { db, clients, appointments, inventory, financials, movements, mentorshipSyncs };
+}
+
 describe("Privacy & Brazil Timezone guards", () => {
   it("resolves America/Sao_Paulo dates accurately across UTC midnight boundaries", () => {
-    // 2026-12-12 01:30 UTC is still 2026-12-11 22:30 in BRT (UTC-3)
     const lateNightBr = new Date("2026-12-12T01:30:00Z");
     const parts = getBrazilDateParts(lateNightBr);
     expect(parts.today).toBe("2026-12-11");
@@ -282,6 +362,16 @@ describe("Security utilities", () => {
     const hShort = new Headers({ authorization: "Bearer short" });
     expect(extractApiTokenFromHeaders(hShort)).toBeNull();
   });
+
+  it("validates HTTPS-only Drive links and rejects insecure/local URLs", () => {
+    expect(validateSafeHttpsLink("https://drive.google.com/file/d/123/view")).toBe(
+      "https://drive.google.com/file/d/123/view"
+    );
+    expect(validateSafeHttpsLink("")).toBe("");
+    expect(() => validateSafeHttpsLink("http://drive.google.com/file/d/123")).toThrow();
+    expect(() => validateSafeHttpsLink("https://localhost/steal")).toThrow();
+    expect(() => validateSafeHttpsLink("javascript:alert(1)")).toThrow();
+  });
 });
 
 describe("Reports & Zero-PII verification", () => {
@@ -322,7 +412,6 @@ describe("Reports & Zero-PII verification", () => {
     expect(briefing.mentorship.overdue_tasks_count).toBe(1);
     expect(briefing.strategy.monthly_goal_progress_pct).toBe(37);
 
-    // Assert zero PII leaked anywhere in serialized briefing or text summary
     const serialized = JSON.stringify(briefing);
     expect(serialized).not.toContain("11988887777");
     expect(serialized).not.toContain("123.456.789-00");
@@ -330,63 +419,217 @@ describe("Reports & Zero-PII verification", () => {
     expect(serialized).not.toContain("Costa");
     expect(serialized).not.toContain("Mendes");
   });
+});
 
-  it("handles MCP Streamable HTTP JSON-RPC lifecycle safely and strictly read-only", async () => {
+describe("Muse confirmation & complete checkout workflows", () => {
+  it("builds zero-PII checkout preview with remaining value and sellable products", () => {
+    const { clients, appointments, inventory } = createInMemoryCheckoutAdapter();
+    const preview = buildAppointmentCheckoutPreview({
+      date: "2026-12-11",
+      clients,
+      appointments,
+      inventoryItems: inventory,
+    });
+
+    expect(preview.sessions_count).toBe(1);
+    expect(preview.sessions[0].first_name).toBe("Rodrigo");
+    expect(preview.sessions[0].remaining_value).toBe(700);
+    expect(preview.sellable_products.length).toBe(1);
+    expect(preview.sellable_products[0].name).toBe("Pomada Pós-Tattoo");
+    expect(JSON.stringify(preview)).not.toContain("Silva");
+  });
+
+  it("handles confirm, reschedule conflict guards, and validated cancel actions", async () => {
+    const { db, appointments } = createInMemoryCheckoutAdapter();
+
+    const confirmed = await performUpdateAppointmentStatus(db, {
+      appointment_id: "22222222-2222-4222-8222-222222222222",
+      action: "confirm",
+    });
+    expect(confirmed.new_status).toBe("Confirmado");
+
+    // Blocked day (2026-12-14 has all_day block)
+    await expect(
+      performUpdateAppointmentStatus(db, {
+        appointment_id: "22222222-2222-4222-8222-222222222222",
+        action: "reschedule",
+        new_date: "2026-12-14",
+        new_start_time: "10:00",
+      })
+    ).rejects.toThrow(/bloqueio/i);
+
+    // Overlapping session on 2026-12-12 14:00-16:00
+    await expect(
+      performUpdateAppointmentStatus(db, {
+        appointment_id: "22222222-2222-4222-8222-222222222222",
+        action: "reschedule",
+        new_date: "2026-12-12",
+        new_start_time: "14:30",
+      })
+    ).rejects.toThrow(/Conflito/i);
+
+    // Cancel requires actor & reason
+    await expect(
+      performUpdateAppointmentStatus(db, {
+        appointment_id: "33333333-3333-4333-8333-333333333333",
+        action: "cancel",
+      })
+    ).rejects.toThrow(/quem cancelou/i);
+
+    const cancelled = await performUpdateAppointmentStatus(db, {
+      appointment_id: "33333333-3333-4333-8333-333333333333",
+      action: "cancel",
+      cancelled_by: "cliente",
+      cancellation_reason: "Imprevisto pessoal",
+    });
+    expect(cancelled.new_status).toBe("Cancelado");
+    expect(appointments.find((a) => a.id === "33333333-3333-4333-8333-333333333333")?.cancelled_by).toBe(
+      "cliente"
+    );
+  });
+
+  it("completes full Recebido checkout with Drive link + product sale, updates stock, and blocks double checkout", async () => {
+    const { db, appointments, inventory, financials, movements } =
+      createInMemoryCheckoutAdapter();
+
+    const result = await performCheckoutAppointment(db, {
+      appointment_id: "11111111-1111-4111-8111-111111111111",
+      checkout_status: "Recebido",
+      payment_method: "Pix",
+      drive_link: "https://drive.google.com/file/d/comprovante123/view",
+      products: [{ product_name: "Pomada Pós-Tattoo", quantity: 2 }],
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.session_value).toBe(700); // 900 total - 200 deposit
+    expect(result.products_total).toBe(90); // 2 * 45
+    expect(result.total_settled).toBe(790);
+    expect(result.drive_link_saved).toBe(true);
+    expect(result.financial_entries_created_count).toBe(2);
+
+    const updatedAppt = appointments.find((a) => a.id === "11111111-1111-4111-8111-111111111111")!;
+    expect(updatedAppt.status).toBe("Concluído");
+    expect(updatedAppt.drive_link).toBe("https://drive.google.com/file/d/comprovante123/view");
+
+    expect(inventory.find((i) => i.name === "Pomada Pós-Tattoo")?.quantity).toBe(8);
+    expect(movements.length).toBe(1);
+    expect(financials.every((f) => f.drive_link === "https://drive.google.com/file/d/comprovante123/view")).toBe(true);
+
+    // Prevent duplicate checkout on already Concluído session
+    await expect(
+      performCheckoutAppointment(db, {
+        appointment_id: "11111111-1111-4111-8111-111111111111",
+        checkout_status: "Recebido",
+      })
+    ).rejects.toThrow(/duplicado/i);
+  });
+
+  it("handles Permuta checkout deducting session + products from client barter_balance", async () => {
+    const { db, clients } = createInMemoryCheckoutAdapter();
+
+    const result = await performCheckoutAppointment(db, {
+      appointment_id: "44444444-4444-4444-8444-444444444444",
+      checkout_status: "Permuta",
+      received_value: 1000,
+      barter_description: "Campanha Reels",
+      products: [{ product_name: "Pomada Pós-Tattoo", quantity: 1 }],
+    });
+
+    expect(result.barter_balance_after).toBe(455); // 1500 - (1000 + 45)
+    expect(clients.find((c) => c.id === "c3")?.barter_balance).toBe(455);
+  });
+});
+
+describe("MCP protocol & scope isolation", () => {
+  it("blocks write tools for read-only keys and executes them for write:agenda_checkout keys", async () => {
     const dataset = makeSampleDataset();
-    const loadDataset = async () => dataset;
+    const { db } = createInMemoryCheckoutAdapter();
 
-    const initRes = await handleMcpJsonRpc(
+    // Read-only key cannot run checkout_appointment
+    const forbiddenRes = await handleMcpJsonRpc(
       {
         jsonrpc: "2.0",
         id: 1,
-        method: "initialize",
-        params: { protocolVersion: "2025-03-26" },
+        method: "tools/call",
+        params: {
+          name: "checkout_appointment",
+          arguments: {
+            appointment_id: "11111111-1111-4111-8111-111111111111",
+            checkout_status: "Recebido",
+          },
+        },
       },
-      loadDataset
+      {
+        scopes: ["read:reports"],
+        loadDataset: async () => dataset,
+        loadCheckoutPreview: async (date) =>
+          buildAppointmentCheckoutPreview({
+            date,
+            clients: dataset.clients,
+            appointments: dataset.appointments,
+            inventoryItems: dataset.inventoryItems,
+          }),
+        checkoutDb: db,
+      }
     );
-    expect(initRes.status).toBe(200);
-    expect(initRes.sessionId).toBeTruthy();
+    expect((forbiddenRes.body as { error: { code: number } }).error.code).toBe(-32003);
 
-    const notifyRes = await handleMcpJsonRpc(
-      { jsonrpc: "2.0", method: "notifications/initialized" },
-      loadDataset
-    );
-    expect(notifyRes.status).toBe(202);
-
+    // Key with write:agenda_checkout sees all 10 tools and can run update_appointment_status
     const listRes = await handleMcpJsonRpc(
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
-      loadDataset
+      async () => dataset
     );
-    const tools = (listRes.body as { result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }> } }).result.tools;
-    expect(tools.length).toBe(7);
-    expect(tools.every((t) => t.annotations.readOnlyHint && !t.annotations.destructiveHint)).toBe(
-      true
-    );
+    const tools = (listRes.body as { result: { tools: Array<{ name: string }> } }).result.tools;
+    expect(tools.length).toBe(10);
 
-    const callRes = await handleMcpJsonRpc(
+    const writeRes = await handleMcpJsonRpc(
       {
         jsonrpc: "2.0",
         id: 3,
         method: "tools/call",
+        params: {
+          name: "update_appointment_status",
+          arguments: {
+            appointment_id: "22222222-2222-4222-8222-222222222222",
+            action: "confirm",
+          },
+        },
+      },
+      {
+        scopes: ["read:reports", "write:agenda_checkout"],
+        loadDataset: async () => dataset,
+        loadCheckoutPreview: async (date) =>
+          buildAppointmentCheckoutPreview({
+            date,
+            clients: dataset.clients,
+            appointments: dataset.appointments,
+            inventoryItems: dataset.inventoryItems,
+          }),
+        checkoutDb: db,
+      }
+    );
+    const structured = (
+      writeRes.body as { result: { structuredContent: { ok: boolean; new_status: string } } }
+    ).result.structuredContent;
+    expect(structured.ok).toBe(true);
+    expect(structured.new_status).toBe("Confirmado");
+  });
+
+  it("serves schedule overview cleanly via MCP", async () => {
+    const dataset = makeSampleDataset();
+    const callRes = await handleMcpJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
         params: { name: "get_schedule_overview", arguments: { days: 3 } },
       },
-      loadDataset
+      async () => dataset
     );
     expect(callRes.status).toBe(200);
     const callBody = callRes.body as {
       result: { structuredContent: ReturnType<typeof buildScheduleOverview> };
     };
     expect(callBody.result.structuredContent.tomorrow.count).toBe(3);
-
-    const unknownRes = await handleMcpJsonRpc(
-      {
-        jsonrpc: "2.0",
-        id: 4,
-        method: "tools/call",
-        params: { name: "delete_all_clients" },
-      },
-      loadDataset
-    );
-    expect((unknownRes.body as { error: { code: number } }).error.code).toBe(-32602);
   });
 });

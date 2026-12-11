@@ -1,4 +1,15 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import {
+  buildAppointmentCheckoutPreview,
+  performCheckoutAppointment,
+  performUpdateAppointmentStatus,
+  type CheckoutAppointmentDetails,
+  type CheckoutAppointmentInput,
+  type CheckoutClientDetails,
+  type CheckoutDatabaseAdapter,
+  type CheckoutInventoryDetails,
+  type UpdateStatusInput,
+} from "./checkout.ts";
 import { handleMcpJsonRpc } from "./mcp.ts";
 import {
   buildClientsSummary,
@@ -9,6 +20,7 @@ import {
   buildScheduleOverview,
   buildStrategySummary,
   fetchStudioDataset,
+  type AgendaBlockRow,
   type SupabaseLikeClient,
 } from "./reports.ts";
 import {
@@ -59,6 +71,170 @@ function jsonResponse(
   });
 }
 
+interface SupabaseQueryChain {
+  select(columns: string): SupabaseQueryChain;
+  eq(column: string, value: unknown): SupabaseQueryChain;
+  insert(rows: Record<string, unknown>[]): SupabaseQueryChain;
+  update(fields: Record<string, unknown>): SupabaseQueryChain;
+  maybeSingle(): Promise<{ data: unknown; error: { message: string } | null }>;
+  single(): Promise<{ data: unknown; error: { message: string } | null }>;
+  then<TResult1 = { data: unknown[] | null; error: { message: string } | null }>(
+    onfulfilled?: ((value: { data: unknown[] | null; error: { message: string } | null }) => TResult1 | PromiseLike<TResult1>) | null
+  ): Promise<TResult1>;
+}
+
+interface SupabaseSchemaClient {
+  from(table: string): SupabaseQueryChain;
+}
+
+function createCheckoutAdapter(supabaseAdmin: SupabaseSchemaClient): CheckoutDatabaseAdapter {
+  return {
+    async getAppointmentById(id: string) {
+      const { data, error } = await supabaseAdmin
+        .from("appointments")
+        .select(
+          "id, date, start_time, end_time, status, type, value, deposit, additional_products, drive_link, cancelled_by, cancellation_reason, cancellation_notes, cancelled_at, client_id"
+        )
+        .eq("id", id)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      return (data as CheckoutAppointmentDetails | null) || null;
+    },
+
+    async getClientById(id: string) {
+      const { data, error } = await supabaseAdmin
+        .from("clientes")
+        .select(
+          "id, name, status, is_student, is_barter, is_waitlist, created_at, barter_description, barter_balance, barter_history"
+        )
+        .eq("id", id)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      return (data as CheckoutClientDetails | null) || null;
+    },
+
+    async getAppointmentsByDate(date: string) {
+      const { data, error } = await supabaseAdmin
+        .from("appointments")
+        .select("id, date, start_time, end_time, status, type, value, client_id")
+        .eq("date", date);
+      if (error) throw new Error(error.message);
+      return (data as CheckoutAppointmentDetails[]) || [];
+    },
+
+    async getAgendaBlocksByDate(date: string) {
+      const { data, error } = await supabaseAdmin
+        .from("agenda_blocks")
+        .select("title, date, start_time, end_time, all_day")
+        .eq("date", date);
+      if (error) throw new Error(error.message);
+      return (data as AgendaBlockRow[]) || [];
+    },
+
+    async getInventoryItems() {
+      const { data, error } = await supabaseAdmin
+        .from("inventory_items")
+        .select(
+          "id, name, category, unit, quantity, min_quantity, unit_cost, expiration_date, is_sellable, sale_price, batch_number"
+        );
+      if (error) throw new Error(error.message);
+      return (data as CheckoutInventoryDetails[]) || [];
+    },
+
+    async hasNonProductFinancialForAppointment(appointmentId: string) {
+      const { data, error } = await supabaseAdmin
+        .from("financial_transactions")
+        .select("id, category")
+        .eq("appointment_id", appointmentId);
+      if (error) throw new Error(error.message);
+      const rows = (data as Array<{ id: string; category: string | null }>) || [];
+      return rows.some((r) => r.category !== "produto");
+    },
+
+    async updateAppointment(id: string, fields: Record<string, unknown>) {
+      const { error } = await supabaseAdmin
+        .from("appointments")
+        .update(fields)
+        .eq("id", id);
+      if (error) throw new Error(error.message);
+    },
+
+    async updateMentorshipMeetingByAppointment(
+      appointmentId: string,
+      fields: Record<string, unknown>
+    ) {
+      const { error } = await supabaseAdmin
+        .from("mentorship_meetings")
+        .update(fields)
+        .eq("appointment_id", appointmentId);
+      if (error) throw new Error(error.message);
+    },
+
+    async insertFinancialTransaction(fields: Record<string, unknown>) {
+      const { data, error } = await supabaseAdmin
+        .from("financial_transactions")
+        .insert([fields])
+        .select("id")
+        .single();
+      if (error) throw new Error(error.message);
+      return (data as { id?: string } | null)?.id ?? null;
+    },
+
+    async updateClientBarter(clientId: string, fields: Record<string, unknown>) {
+      const { error } = await supabaseAdmin
+        .from("clientes")
+        .update(fields)
+        .eq("id", clientId);
+      if (error) throw new Error(error.message);
+    },
+
+    async updateInventoryQuantity(itemId: string, quantity: number, updatedAt: string) {
+      const { error } = await supabaseAdmin
+        .from("inventory_items")
+        .update({ quantity, updated_at: updatedAt })
+        .eq("id", itemId);
+      if (error) throw new Error(error.message);
+    },
+
+    async insertInventoryMovement(fields: Record<string, unknown>) {
+      const { error } = await supabaseAdmin
+        .from("inventory_movements")
+        .insert([fields]);
+      if (error) throw new Error(error.message);
+    },
+  };
+}
+
+async function fetchCheckoutPreview(supabaseAdmin: SupabaseSchemaClient, date?: string) {
+  const [clientsRes, apptsRes, inventoryRes] = await Promise.all([
+    supabaseAdmin
+      .from("clientes")
+      .select(
+        "id, name, status, is_student, is_barter, is_waitlist, created_at, barter_description, barter_balance"
+      ),
+    supabaseAdmin
+      .from("appointments")
+      .select(
+        "id, date, start_time, end_time, status, type, value, deposit, drive_link, client_id"
+      ),
+    supabaseAdmin
+      .from("inventory_items")
+      .select(
+        "id, name, category, unit, quantity, min_quantity, unit_cost, expiration_date, is_sellable, sale_price"
+      ),
+  ]);
+
+  const err = clientsRes.error || apptsRes.error || inventoryRes.error;
+  if (err) throw new Error(err.message);
+
+  return buildAppointmentCheckoutPreview({
+    date,
+    clients: (clientsRes.data || []) as CheckoutClientDetails[],
+    appointments: (apptsRes.data || []) as CheckoutAppointmentDetails[],
+    inventoryItems: (inventoryRes.data || []) as CheckoutInventoryDetails[],
+  });
+}
+
 Deno.serve(async (req: Request): Promise<Response> => {
   const startedAt = Date.now();
 
@@ -68,7 +244,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   if (req.method !== "GET" && req.method !== "POST") {
     return jsonResponse(
-      { error: "Method not allowed. Esta API é estritamente somente leitura." },
+      { error: "Method not allowed. Use GET ou POST conforme documentação." },
       405
     );
   }
@@ -112,7 +288,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   };
 
-  // Reject tokens leaked in query parameters
   if (
     url.searchParams.has("token") ||
     url.searchParams.has("api_key") ||
@@ -132,7 +307,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
-  // Brute-force guard on repeated 401 attempts from same IP hash
   const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   const { count: recentFailures } = await supabaseAdmin
     .from("luizart_muse_audit_logs")
@@ -189,7 +363,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ error: "Unauthorized" }, 401);
   }
 
-  // Sliding-window rate limit per API key (last 60s)
   const oneMinuteAgo = new Date(Date.now() - 60 * 1000).toISOString();
   const { count: keyRequestsLastMin } = await supabaseAdmin
     .from("luizart_muse_audit_logs")
@@ -212,13 +385,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
-  // Update last_used_at asynchronously (non-blocking best-effort)
   await supabaseAdmin
     .from("luizart_muse_api_keys")
     .update({ last_used_at: new Date().toISOString() })
     .eq("id", keyRow.id);
 
-  // Admin management: Status & Audit log (no plaintext secrets ever returned)
   if (req.method === "GET" && subPath === "/status") {
     const { data: logs } = await supabaseAdmin
       .from("luizart_muse_audit_logs")
@@ -249,7 +420,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
     });
   }
 
-  // Admin management: Rotate active key (requires valid current key)
   if (req.method === "POST" && subPath === "/rotate-key") {
     const newToken = generateMuseApiToken();
     const newHash = await sha256Hex(newToken);
@@ -265,7 +435,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         is_active: true,
         rate_limit_per_min: keyRow.rate_limit_per_min,
       })
-      .select("id, name, key_prefix, created_at")
+      .select("id, name, key_prefix, scopes, created_at")
       .single();
 
     if (insertErr || !inserted) {
@@ -300,9 +470,60 @@ Deno.serve(async (req: Request): Promise<Response> => {
     });
   }
 
+  const checkoutDb = createCheckoutAdapter(supabaseAdmin as unknown as SupabaseSchemaClient);
   const loadDataset = () => fetchStudioDataset(supabaseAdmin as unknown as SupabaseLikeClient);
 
-  // MCP Streamable HTTP endpoint (POST /mcp or POST / with JSON-RPC payload)
+  // REST write endpoints (require write:agenda_checkout scope)
+  if (req.method === "POST" && (subPath === "/appointment-status" || subPath === "/checkout")) {
+    if (!keyRow.scopes.includes("write:agenda_checkout")) {
+      await writeAudit({
+        keyId: keyRow.id,
+        keyPrefix: keyRow.key_prefix,
+        transport: "rest",
+        action: `forbidden:${subPath}`,
+        statusCode: 403,
+      });
+      return jsonResponse(
+        { error: "Chave sem permissão write:agenda_checkout." },
+        403
+      );
+    }
+
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return jsonResponse({ error: "JSON inválido." }, 400);
+    }
+
+    try {
+      const result =
+        subPath === "/appointment-status"
+          ? await performUpdateAppointmentStatus(checkoutDb, body as UpdateStatusInput)
+          : await performCheckoutAppointment(checkoutDb, body as CheckoutAppointmentInput);
+
+      await writeAudit({
+        keyId: keyRow.id,
+        keyPrefix: keyRow.key_prefix,
+        transport: "rest",
+        action: `POST ${subPath}`,
+        statusCode: 200,
+      });
+      return jsonResponse(result, 200);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Erro ao processar operação";
+      await writeAudit({
+        keyId: keyRow.id,
+        keyPrefix: keyRow.key_prefix,
+        transport: "rest",
+        action: `error:${subPath}`,
+        statusCode: 400,
+      });
+      return jsonResponse({ ok: false, error: msg }, 400);
+    }
+  }
+
+  // MCP Streamable HTTP endpoint (POST /mcp or POST /)
   if (req.method === "POST" && (subPath === "/mcp" || subPath === "/")) {
     let parsedBody: unknown;
     try {
@@ -322,7 +543,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
 
     try {
-      const mcpResult = await handleMcpJsonRpc(parsedBody, loadDataset);
+      const mcpResult = await handleMcpJsonRpc(parsedBody, {
+        scopes: keyRow.scopes,
+        loadDataset,
+        loadCheckoutPreview: (date?: string) =>
+          fetchCheckoutPreview(supabaseAdmin as unknown as SupabaseSchemaClient, date),
+        checkoutDb,
+      });
       await writeAudit({
         keyId: keyRow.id,
         keyPrefix: keyRow.key_prefix,
@@ -356,7 +583,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  // REST read-only report endpoints
   if (req.method === "GET") {
     try {
       const dateParam = url.searchParams.get("date") || undefined;
@@ -367,6 +593,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
       const yearParam = url.searchParams.get("year")
         ? Number(url.searchParams.get("year"))
         : undefined;
+
+      if (subPath === "/checkout-preview") {
+        const preview = await fetchCheckoutPreview(
+          supabaseAdmin as unknown as SupabaseSchemaClient,
+          dateParam
+        );
+        await writeAudit({
+          keyId: keyRow.id,
+          keyPrefix: keyRow.key_prefix,
+          transport: "rest",
+          action: "GET /checkout-preview",
+          statusCode: 200,
+        });
+        return jsonResponse(preview, 200);
+      }
 
       const dataset = await loadDataset();
       let payload: unknown;

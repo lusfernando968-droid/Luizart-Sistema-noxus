@@ -50,7 +50,12 @@ ALTER TABLE luizart.luizart_muse_audit_logs ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE luizart.luizart_muse_api_keys FROM anon, authenticated;
 REVOKE ALL ON TABLE luizart.luizart_muse_audit_logs FROM anon, authenticated;
 
+ALTER TABLE luizart.appointments
+  ADD COLUMN IF NOT EXISTS drive_link TEXT NULL;
+
 GRANT USAGE ON SCHEMA luizart TO service_role;
 GRANT SELECT ON ALL TABLES IN SCHEMA luizart TO service_role;
+GRANT UPDATE ON TABLE luizart.appointments, luizart.clientes, luizart.inventory_items, luizart.mentorship_meetings TO service_role;
+GRANT INSERT ON TABLE luizart.financial_transactions, luizart.inventory_movements TO service_role;
 GRANT ALL ON TABLE luizart.luizart_muse_api_keys TO service_role;
 GRANT ALL ON TABLE luizart.luizart_muse_audit_logs TO service_role;

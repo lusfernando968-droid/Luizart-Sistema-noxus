@@ -1,4 +1,16 @@
 import {
+  buildAppointmentCheckoutPreview,
+  CLIENT_CANCELLATION_REASONS,
+  performCheckoutAppointment,
+  performUpdateAppointmentStatus,
+  STUDIO_CANCELLATION_REASONS,
+  VALID_CHECKOUT_STATUSES,
+  VALID_PAYMENT_METHODS,
+  type CheckoutAppointmentInput,
+  type CheckoutDatabaseAdapter,
+  type UpdateStatusInput,
+} from "./checkout.ts";
+import {
   buildClientsSummary,
   buildCoursesAndMentorshipSummary,
   buildDailyBriefing,
@@ -20,6 +32,11 @@ export interface McpToolDefinition {
     openWorldHint: boolean;
   };
 }
+
+export const WRITE_TOOLS = new Set([
+  "update_appointment_status",
+  "checkout_appointment",
+]);
 
 export const MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -65,6 +82,154 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "get_appointment_checkout_preview",
+    description:
+      "Lista os agendamentos de uma data (com appointment_id, primeiro nome, valor total, sinal, restante a pagar, saldo de permuta e se já teve baixa) e os produtos vendáveis disponíveis em estoque para preparar uma confirmação ou baixa.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        date: {
+          type: "string",
+          description: "Data dos agendamentos no formato YYYY-MM-DD (padrão: hoje em Brasília).",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "update_appointment_status",
+    description:
+      "Confirma presença, marca para remarcar, reagenda data/horário (validando conflitos e bloqueios) ou cancela um agendamento pelo appointment_id. Use get_appointment_checkout_preview antes para obter o appointment_id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        appointment_id: {
+          type: "string",
+          description: "UUID do agendamento retornado por get_appointment_checkout_preview.",
+        },
+        action: {
+          type: "string",
+          enum: ["confirm", "reschedule", "mark_to_reschedule", "cancel"],
+          description: "Ação desejada no agendamento.",
+        },
+        new_date: {
+          type: "string",
+          description: "Nova data YYYY-MM-DD (obrigatório quando action='reschedule').",
+        },
+        new_start_time: {
+          type: "string",
+          description: "Novo horário inicial HH:MM (obrigatório quando action='reschedule').",
+        },
+        new_end_time: {
+          type: "string",
+          description: "Novo horário final HH:MM opcional (mantém duração atual se omitido).",
+        },
+        confirm_on_reschedule: {
+          type: "boolean",
+          description: "Se true, já marca como Confirmado após reagendar.",
+        },
+        cancelled_by: {
+          type: "string",
+          enum: ["cliente", "estudio"],
+          description: "Quem cancelou (obrigatório quando action='cancel').",
+        },
+        cancellation_reason: {
+          type: "string",
+          description: `Motivo do cancelamento. Cliente: ${CLIENT_CANCELLATION_REASONS.join(", ")}. Estúdio: ${STUDIO_CANCELLATION_REASONS.join(", ")}.`,
+        },
+        cancellation_notes: {
+          type: "string",
+          description: "Observação do cancelamento (obrigatória quando o motivo for 'Outro').",
+        },
+      },
+      required: ["appointment_id", "action"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "checkout_appointment",
+    description:
+      "Realiza a baixa completa de uma sessão: atualiza o agendamento, lança no financeiro (com método de pagamento e link HTTPS do comprovante no Google Drive), abate saldo de permuta se aplicável e dá baixa nos produtos adicionais vendidos no estoque. Bloqueia baixa duplicada em sessões já concluídas.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        appointment_id: {
+          type: "string",
+          description: "UUID do agendamento retornado por get_appointment_checkout_preview.",
+        },
+        checkout_status: {
+          type: "string",
+          enum: [...VALID_CHECKOUT_STATUSES],
+          description: "Resultado da sessão na baixa.",
+        },
+        received_value: {
+          type: "number",
+          description: "Valor restante acertado na sessão (ou abatido na permuta). Padrão: saldo restante do agendamento.",
+        },
+        payment_method: {
+          type: "string",
+          enum: [...VALID_PAYMENT_METHODS],
+          description: "Forma de pagamento quando checkout_status='Recebido' (padrão: Pix).",
+        },
+        drive_link: {
+          type: "string",
+          description: "URL HTTPS do comprovante no Google Drive vinculada ao financeiro e à baixa do agendamento.",
+        },
+        barter_description: {
+          type: "string",
+          description: "Descrição do serviço da permuta quando checkout_status='Permuta'.",
+        },
+        products: {
+          type: "array",
+          description: "Produtos adicionais utilizados/vendidos na sessão para baixar do estoque.",
+          items: {
+            type: "object",
+            properties: {
+              item_id: { type: "string", description: "UUID do item no estoque." },
+              product_name: { type: "string", description: "Nome do produto vendável (alternativa ao item_id)." },
+              quantity: { type: "number", description: "Quantidade vendida (> 0)." },
+            },
+            required: ["quantity"],
+            additionalProperties: false,
+          },
+        },
+        cancelled_by: {
+          type: "string",
+          enum: ["cliente", "estudio"],
+          description: "Quem cancelou (obrigatório quando checkout_status='Cancelado').",
+        },
+        cancellation_reason: {
+          type: "string",
+          description: "Motivo do cancelamento (obrigatório quando checkout_status='Cancelado').",
+        },
+        cancellation_notes: {
+          type: "string",
+          description: "Observação (obrigatória quando cancellation_reason='Outro').",
+        },
+      },
+      required: ["appointment_id", "checkout_status"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
       openWorldHint: false,
     },
   },
@@ -178,6 +343,13 @@ export interface McpHandleResult {
   sessionId?: string;
 }
 
+export interface McpExecutionContext {
+  scopes: string[];
+  loadDataset: () => Promise<StudioDataset>;
+  loadCheckoutPreview: (date?: string) => Promise<ReturnType<typeof buildAppointmentCheckoutPreview>>;
+  checkoutDb: CheckoutDatabaseAdapter;
+}
+
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
 
 function jsonRpcError(id: string | number | null | undefined, code: number, message: string) {
@@ -188,11 +360,11 @@ function jsonRpcError(id: string | number | null | undefined, code: number, mess
   };
 }
 
-function executeTool(
+async function executeTool(
   toolName: string,
   args: Record<string, unknown>,
-  dataset: StudioDataset
-): unknown {
+  ctx: McpExecutionContext
+): Promise<unknown> {
   const dateArg = typeof args.date === "string" ? args.date : undefined;
   const daysArg = typeof args.days === "number" ? args.days : undefined;
   const monthArg = typeof args.month === "string" ? args.month : undefined;
@@ -200,19 +372,35 @@ function executeTool(
 
   switch (toolName) {
     case "get_daily_briefing":
-      return buildDailyBriefing(dataset, { date: dateArg });
+      return buildDailyBriefing(await ctx.loadDataset(), { date: dateArg });
     case "get_schedule_overview":
-      return buildScheduleOverview(dataset, { date: dateArg, days: daysArg });
+      return buildScheduleOverview(await ctx.loadDataset(), { date: dateArg, days: daysArg });
+    case "get_appointment_checkout_preview":
+      return ctx.loadCheckoutPreview(dateArg);
+    case "update_appointment_status":
+      return performUpdateAppointmentStatus(
+        ctx.checkoutDb,
+        args as unknown as UpdateStatusInput
+      );
+    case "checkout_appointment":
+      return performCheckoutAppointment(
+        ctx.checkoutDb,
+        args as unknown as CheckoutAppointmentInput
+      );
     case "get_financial_summary":
-      return buildFinancialSummary(dataset, { month: monthArg, year: yearArg, date: dateArg });
+      return buildFinancialSummary(await ctx.loadDataset(), {
+        month: monthArg,
+        year: yearArg,
+        date: dateArg,
+      });
     case "get_clients_summary":
-      return buildClientsSummary(dataset, { date: dateArg });
+      return buildClientsSummary(await ctx.loadDataset(), { date: dateArg });
     case "get_inventory_alerts":
-      return buildInventoryAlerts(dataset, { date: dateArg });
+      return buildInventoryAlerts(await ctx.loadDataset(), { date: dateArg });
     case "get_courses_and_mentorship_summary":
-      return buildCoursesAndMentorshipSummary(dataset, { date: dateArg });
+      return buildCoursesAndMentorshipSummary(await ctx.loadDataset(), { date: dateArg });
     case "get_strategy_summary":
-      return buildStrategySummary(dataset, { date: dateArg });
+      return buildStrategySummary(await ctx.loadDataset(), { date: dateArg });
     default:
       return null;
   }
@@ -220,8 +408,40 @@ function executeTool(
 
 export async function handleMcpJsonRpc(
   payload: unknown,
-  loadDataset: () => Promise<StudioDataset>
+  ctxOrLoader: McpExecutionContext | (() => Promise<StudioDataset>)
 ): Promise<McpHandleResult> {
+  const ctx: McpExecutionContext =
+    typeof ctxOrLoader === "function"
+      ? {
+          scopes: ["read:reports"],
+          loadDataset: ctxOrLoader,
+          loadCheckoutPreview: async (date?: string) => {
+            const ds = await ctxOrLoader();
+            return buildAppointmentCheckoutPreview({
+              date,
+              clients: ds.clients,
+              appointments: ds.appointments,
+              inventoryItems: ds.inventoryItems,
+              now: ds.generatedAt,
+            });
+          },
+          checkoutDb: {
+            getAppointmentById: async () => null,
+            getClientById: async () => null,
+            getAppointmentsByDate: async () => [],
+            getAgendaBlocksByDate: async () => [],
+            getInventoryItems: async () => [],
+            hasNonProductFinancialForAppointment: async () => false,
+            updateAppointment: async () => {},
+            updateMentorshipMeetingByAppointment: async () => {},
+            insertFinancialTransaction: async () => null,
+            updateClientBarter: async () => {},
+            updateInventoryQuantity: async () => {},
+            insertInventoryMovement: async () => {},
+          },
+        }
+      : ctxOrLoader;
+
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return {
       status: 400,
@@ -271,10 +491,10 @@ export async function handleMcpJsonRpc(
           },
           serverInfo: {
             name: "noxus-luizart-reports",
-            version: "1.0.0",
+            version: "1.1.0",
           },
           instructions:
-            "Conector somente leitura do estúdio Noxus Luizart. Use get_daily_briefing para o resumo completo diário ou as ferramentas específicas por módulo. Apresente apenas o primeiro nome dos clientes conforme retornado pela API.",
+            "Conector do estúdio Noxus Luizart. Use get_daily_briefing para relatórios e get_appointment_checkout_preview antes de update_appointment_status ou checkout_appointment. Apresente apenas o primeiro nome dos clientes conforme retornado pela API.",
         },
       },
     };
@@ -328,31 +548,63 @@ export async function handleMcpJsonRpc(
       return {
         status: 200,
         action: `mcp:tools/call:unknown:${toolName}`,
-        body: jsonRpcError(req.id, -32602, `Unknown read-only tool: ${toolName}`),
+        body: jsonRpcError(req.id, -32602, `Unknown tool: ${toolName}`),
       };
     }
 
-    const dataset = await loadDataset();
-    const reportPayload = executeTool(toolName, toolArgs, dataset);
+    if (WRITE_TOOLS.has(toolName) && !ctx.scopes.includes("write:agenda_checkout")) {
+      return {
+        status: 200,
+        action: `mcp:tools/call:forbidden:${toolName}`,
+        body: jsonRpcError(
+          req.id,
+          -32003,
+          "Permissão insuficiente: esta chave não possui o escopo write:agenda_checkout."
+        ),
+      };
+    }
 
-    return {
-      status: 200,
-      action: `mcp:tools/call:${toolName}`,
-      body: {
-        jsonrpc: "2.0",
-        id: req.id,
-        result: {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(reportPayload, null, 2),
-            },
-          ],
-          structuredContent: reportPayload,
-          isError: false,
+    try {
+      const toolPayload = await executeTool(toolName, toolArgs, ctx);
+      return {
+        status: 200,
+        action: `mcp:tools/call:${toolName}`,
+        body: {
+          jsonrpc: "2.0",
+          id: req.id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(toolPayload, null, 2),
+              },
+            ],
+            structuredContent: toolPayload,
+            isError: false,
+          },
         },
-      },
-    };
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Erro ao executar ferramenta";
+      return {
+        status: 200,
+        action: `mcp:tools/call:error:${toolName}`,
+        body: {
+          jsonrpc: "2.0",
+          id: req.id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({ ok: false, error: msg }),
+              },
+            ],
+            structuredContent: { ok: false, error: msg },
+            isError: true,
+          },
+        },
+      };
+    }
   }
 
   return {

@@ -30,6 +30,7 @@ interface StatusResponse {
     id: string;
     name: string;
     key_prefix: string;
+    scopes: string[];
     rate_limit_per_min: number;
     last_used_at: string | null;
     created_at: string;
@@ -146,7 +147,11 @@ export function MuseIntegrationCard() {
           <span>API de Relatórios (Muse IA)</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="secondary">Somente Leitura</Badge>
+          <Badge variant="secondary">
+            {statusData?.key?.scopes?.includes("write:agenda_checkout")
+              ? "Leitura + Baixa/Agenda"
+              : "Escopo Controlado"}
+          </Badge>
           <Badge variant="outline">Zero PII</Badge>
         </div>
       </div>
