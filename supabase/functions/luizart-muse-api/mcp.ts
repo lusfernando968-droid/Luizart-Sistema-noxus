@@ -14,6 +14,13 @@ import {
   type UpdateStatusInput,
 } from "./checkout.ts";
 import {
+  performAddTransaction,
+  performRegisterRevenue,
+  type AddTransactionInput,
+  type FinancasDatabaseAdapter,
+  type RegisterRevenueInput,
+} from "./financas.ts";
+import {
   buildClientsSummary,
   buildCoursesAndMentorshipSummary,
   buildDailyBriefing,
@@ -41,6 +48,14 @@ export const WRITE_TOOLS = new Set([
   "update_appointment_status",
   "checkout_appointment",
 ]);
+
+export const FINANCE_WRITE_TOOLS = new Set(["add_transaction", "register_revenue"]);
+
+function requiredScopeForTool(toolName: string): string | null {
+  if (FINANCE_WRITE_TOOLS.has(toolName)) return "write:financas";
+  if (WRITE_TOOLS.has(toolName)) return "write:agenda_checkout";
+  return null;
+}
 
 export const MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -289,6 +304,80 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: "add_transaction",
+    description:
+      "Lança uma despesa ou entrada no app Financeiro (Sistema-financeiro-2026): 'gastei 50 no mercado'. Carteira padrão: Pessoal; categoria padrão: Outros do tipo. Cada chamada cria uma transação — não é idempotente.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        type: {
+          type: "string",
+          enum: ["expense", "income"],
+          description: "Tipo do lançamento: expense (despesa, padrão) ou income (entrada).",
+        },
+        amount: {
+          type: "number",
+          description: "Valor em R$ maior que zero (obrigatório).",
+        },
+        date: {
+          type: "string",
+          description: "Data no formato YYYY-MM-DD (padrão: hoje em Brasília).",
+        },
+        description: {
+          type: "string",
+          description: "Descrição do lançamento (opcional, máx. 100 caracteres).",
+        },
+        wallet_name: {
+          type: "string",
+          description:
+            "Nome da carteira (Estúdio, Investimento, Pessoal ou Transporte; padrão: Pessoal).",
+        },
+        category_name: {
+          type: "string",
+          description: "Nome da categoria do tipo do lançamento (padrão: Outros).",
+        },
+      },
+      required: ["amount"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "register_revenue",
+    description:
+      "Registra um faturamento no app Financeiro e distribui automaticamente pelas regras do app: cria o faturamento, lança uma entrada por carteira e repassa os valores para as caixinhas com percentual maior que zero. Retorna o detalhamento por carteira e por caixinha, e o resto não distribuído (se houver). Cada chamada cria faturamento e transações — não é idempotente.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        amount: {
+          type: "number",
+          description: "Valor total do faturamento em R$ maior que zero (obrigatório).",
+        },
+        date: {
+          type: "string",
+          description: "Data no formato YYYY-MM-DD (padrão: hoje em Brasília).",
+        },
+        description: {
+          type: "string",
+          description: "Descrição do faturamento (opcional, máx. 100 caracteres).",
+        },
+      },
+      required: ["amount"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
     name: "get_financial_summary",
     description:
       "Retorna entradas, saídas, lucro líquido de hoje, do mês e do ano, receitas por categoria e valores a receber na agenda.",
@@ -403,6 +492,7 @@ export interface McpExecutionContext {
   loadDataset: () => Promise<StudioDataset>;
   loadCheckoutPreview: (date?: string) => Promise<ReturnType<typeof buildAppointmentCheckoutPreview>>;
   checkoutDb: CheckoutDatabaseAdapter;
+  financasDb: FinancasDatabaseAdapter;
 }
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
@@ -446,6 +536,16 @@ async function executeTool(
       return performCheckoutAppointment(
         ctx.checkoutDb,
         args as unknown as CheckoutAppointmentInput
+      );
+    case "add_transaction":
+      return performAddTransaction(
+        ctx.financasDb,
+        args as unknown as AddTransactionInput
+      );
+    case "register_revenue":
+      return performRegisterRevenue(
+        ctx.financasDb,
+        args as unknown as RegisterRevenueInput
       );
     case "get_financial_summary":
       return buildFinancialSummary(await ctx.loadDataset(), {
@@ -501,6 +601,15 @@ export async function handleMcpJsonRpc(
             updateInventoryQuantity: async () => {},
             insertInventoryMovement: async () => {},
           },
+          financasDb: {
+            getFinanceWallets: async () => [],
+            getFinanceCategories: async () => [],
+            getFinanceDistributions: async () => [],
+            getFinanceBoxes: async () => [],
+            insertFinanceTransaction: async () => null,
+            insertBilling: async () => null,
+            insertBoxTransaction: async () => null,
+          },
         }
       : ctxOrLoader;
 
@@ -553,7 +662,7 @@ export async function handleMcpJsonRpc(
           },
           serverInfo: {
             name: "noxus-luizart-reports",
-            version: "1.2.0",
+            version: "1.3.0",
           },
           instructions:
             "Conector do estúdio Noxus Luizart. Use get_daily_briefing para relatórios e get_appointment_checkout_preview antes de update_appointment_status ou checkout_appointment. Apresente apenas o primeiro nome dos clientes conforme retornado pela API.",
@@ -614,14 +723,15 @@ export async function handleMcpJsonRpc(
       };
     }
 
-    if (WRITE_TOOLS.has(toolName) && !ctx.scopes.includes("write:agenda_checkout")) {
+    const requiredScope = requiredScopeForTool(toolName);
+    if (requiredScope && !ctx.scopes.includes(requiredScope)) {
       return {
         status: 200,
         action: `mcp:tools/call:forbidden:${toolName}`,
         body: jsonRpcError(
           req.id,
           -32003,
-          "Permissão insuficiente: esta chave não possui o escopo write:agenda_checkout."
+          `Permissão insuficiente: esta chave não possui o escopo ${requiredScope}.`
         ),
       };
     }

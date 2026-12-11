@@ -64,3 +64,12 @@ GRANT INSERT ON TABLE luizart.appointments TO service_role;
 GRANT INSERT ON TABLE luizart.financial_transactions, luizart.inventory_movements TO service_role;
 GRANT ALL ON TABLE luizart.luizart_muse_api_keys TO service_role;
 GRANT ALL ON TABLE luizart.luizart_muse_audit_logs TO service_role;
+
+-- Finanças (app Sistema-financeiro-2026, schema public): leitura de carteiras,
+-- categorias, regras de distribuição e caixinhas, e INSERT de transações,
+-- faturamentos e movimentos de caixinha para as tools add_transaction e
+-- register_revenue da Edge Function luizart-muse-api. Rodar este arquivo no
+-- SQL Editor do Supabase após o deploy da função.
+GRANT USAGE ON SCHEMA public TO service_role;
+GRANT SELECT ON TABLE public.wallets, public.categories, public.distributions, public.boxes TO service_role;
+GRANT INSERT ON TABLE public.transactions, public.billings, public.box_transactions TO service_role;
