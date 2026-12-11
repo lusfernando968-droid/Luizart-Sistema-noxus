@@ -22,6 +22,7 @@ import {
   buildAppointmentCheckoutPreview,
   isFinalSessionTransaction,
   performCheckoutAppointment,
+  performCreateAppointment,
   performUpdateAppointmentStatus,
   validateSafeHttpsLink,
   type CheckoutAppointmentDetails,
@@ -264,6 +265,10 @@ function createInMemoryCheckoutAdapter() {
     async getClientById(id) {
       return clients.find((c) => c.id === id) || null;
     },
+    async findClientsByName(name) {
+      const needle = name.trim().toLocaleLowerCase("pt-BR");
+      return clients.filter((c) => c.name.toLocaleLowerCase("pt-BR").includes(needle));
+    },
     async getAppointmentsByDate(date) {
       return appointments.filter((a) => a.date === date);
     },
@@ -287,6 +292,11 @@ function createInMemoryCheckoutAdapter() {
     async updateAppointment(id, fields) {
       const target = appointments.find((a) => a.id === id);
       if (target) Object.assign(target, fields);
+    },
+    async insertAppointment(fields) {
+      const id = `appt-${appointments.length + 1}`;
+      appointments.push({ id, ...fields } as CheckoutAppointmentDetails);
+      return id;
     },
     async updateMentorshipMeetingByAppointment(appointmentId, fields) {
       mentorshipSyncs.push({ appointmentId, fields });
@@ -595,6 +605,88 @@ describe("Muse confirmation & complete checkout workflows", () => {
     expect(result.barter_balance_after).toBe(455); // 1500 - (1000 + 45)
     expect(clients.find((c) => c.id === "c3")?.barter_balance).toBe(455);
   });
+
+  it("creates appointments by client name with default 150-minute duration and blocks conflicts", async () => {
+    const { db, appointments } = createInMemoryCheckoutAdapter();
+
+    const created = await performCreateAppointment(db, {
+      client_name: "Rodrigo Silva",
+      date: "2026-12-13",
+      start_time: "10:00",
+    });
+    expect(created.ok).toBe(true);
+    expect(created.status).toBe("Agendado");
+    expect(created.start_time).toBe("10:00");
+    expect(created.end_time).toBe("12:30"); // 150 min default
+    expect(created.total_value).toBe(0);
+    expect(appointments.find((a) => a.id === created.appointment_id)?.type).toBe("Tatuagem");
+
+    // Overlapping session on the same day is blocked
+    await expect(
+      performCreateAppointment(db, {
+        client_name: "Mariana Costa",
+        date: "2026-12-13",
+        start_time: "11:00",
+      })
+    ).rejects.toThrow(/Conflito/i);
+
+    // Blocked day (2026-12-14 has all_day block)
+    await expect(
+      performCreateAppointment(db, {
+        client_name: "Mariana Costa",
+        date: "2026-12-14",
+        start_time: "10:00",
+      })
+    ).rejects.toThrow(/bloqueio/i);
+
+    // Ambiguous name (two Rodrigos) and unknown client
+    await expect(
+      performCreateAppointment(db, {
+        client_name: "Rodrigo",
+        date: "2026-12-13",
+        start_time: "14:00",
+      })
+    ).rejects.toThrow(/client_id/i);
+    await expect(
+      performCreateAppointment(db, {
+        client_name: "Zé Ninguém",
+        date: "2026-12-13",
+        start_time: "14:00",
+      })
+    ).rejects.toThrow(/não encontrado/i);
+
+    // Deposit cannot exceed total
+    await expect(
+      performCreateAppointment(db, {
+        client_name: "Mariana Costa",
+        date: "2026-12-13",
+        start_time: "14:00",
+        total_value: 100,
+        deposit: 150,
+      })
+    ).rejects.toThrow(/sinal/i);
+  });
+
+  it("creates mentorship appointment by client_id with explicit times and values", async () => {
+    const { db, appointments } = createInMemoryCheckoutAdapter();
+
+    const created = await performCreateAppointment(db, {
+      client_id: "c2",
+      date: "2026-12-13",
+      start_time: "15:00",
+      end_time: "16:00",
+      type: "Mentoria 1 a 1",
+      total_value: 300,
+      deposit: 50,
+    });
+    expect(created.ok).toBe(true);
+    expect(created.end_time).toBe("16:00");
+    expect(created.remaining_value).toBe(250);
+    const stored = appointments.find((a) => a.id === created.appointment_id)!;
+    expect(stored.type).toBe("Mentoria 1 a 1");
+    expect(stored.value).toBe(300);
+    expect(stored.deposit).toBe(50);
+  });
 });
 
 describe("MCP protocol & scope isolation", () => {
@@ -631,13 +723,14 @@ describe("MCP protocol & scope isolation", () => {
     );
     expect((forbiddenRes.body as { error: { code: number } }).error.code).toBe(-32003);
 
-    // Key with write:agenda_checkout sees all 10 tools and can run update_appointment_status
+    // Key with write:agenda_checkout sees all 11 tools and can run update_appointment_status
     const listRes = await handleMcpJsonRpc(
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
       async () => dataset
     );
     const tools = (listRes.body as { result: { tools: Array<{ name: string }> } }).result.tools;
-    expect(tools.length).toBe(10);
+    expect(tools.length).toBe(11);
+    expect(tools.map((t) => t.name)).toContain("create_appointment");
 
     const writeRes = await handleMcpJsonRpc(
       {

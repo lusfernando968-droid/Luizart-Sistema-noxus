@@ -56,6 +56,11 @@ ALTER TABLE luizart.appointments
 GRANT USAGE ON SCHEMA luizart TO service_role;
 GRANT SELECT ON ALL TABLES IN SCHEMA luizart TO service_role;
 GRANT UPDATE ON TABLE luizart.appointments, luizart.clientes, luizart.inventory_items, luizart.mentorship_meetings TO service_role;
+
+-- INSERT em appointments: necessário para a tool create_appointment da Edge
+-- Function luizart-muse-api (criação de agendamentos via MCP/REST). Rodar este
+-- arquivo no SQL Editor do Supabase após o deploy da função.
+GRANT INSERT ON TABLE luizart.appointments TO service_role;
 GRANT INSERT ON TABLE luizart.financial_transactions, luizart.inventory_movements TO service_role;
 GRANT ALL ON TABLE luizart.luizart_muse_api_keys TO service_role;
 GRANT ALL ON TABLE luizart.luizart_muse_audit_logs TO service_role;
