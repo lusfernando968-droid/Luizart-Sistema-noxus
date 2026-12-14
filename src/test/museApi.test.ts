@@ -23,7 +23,10 @@ import {
   isFinalSessionTransaction,
   performCheckoutAppointment,
   performCreateAppointment,
+  performGetClientsPricing,
+  performSetClientFixedValue,
   performUpdateAppointmentStatus,
+  performUpdateAppointmentValue,
   validateSafeHttpsLink,
   type CheckoutAppointmentDetails,
   type CheckoutClientDetails,
@@ -252,6 +255,7 @@ function createInMemoryCheckoutAdapter() {
     barter_description: c.id === "c3" ? "Social Media" : "",
     barter_balance: c.id === "c3" ? 1500 : 0,
     barter_history: [],
+    fixed_session_value: null,
   }));
   const appointments: CheckoutAppointmentDetails[] = dataset.appointments.map((a) => ({
     ...a,
@@ -318,6 +322,15 @@ function createInMemoryCheckoutAdapter() {
     async updateClientBarter(clientId, fields) {
       const target = clients.find((c) => c.id === clientId);
       if (target) Object.assign(target, fields);
+    },
+    async updateClientFixedValue(clientId, value) {
+      const target = clients.find((c) => c.id === clientId);
+      if (target) target.fixed_session_value = value;
+    },
+    async listClientsWithFixedValue() {
+      return clients.filter(
+        (c) => c.fixed_session_value !== null && c.fixed_session_value !== undefined
+      );
     },
     async updateInventoryQuantity(itemId, quantity) {
       const target = inventory.find((i) => i.id === itemId);
@@ -763,6 +776,220 @@ describe("Muse confirmation & complete checkout workflows", () => {
   });
 });
 
+describe("update_appointment_value", () => {
+  it("updates total value keeping the current deposit", async () => {
+    const { db, appointments } = createInMemoryCheckoutAdapter();
+    // 2222...: value 650, deposit 0, Agendado
+    const result = await performUpdateAppointmentValue(db, {
+      appointment_id: "22222222-2222-4222-8222-222222222222",
+      total_value: 230,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.previous_total_value).toBe(650);
+    expect(result.total_value).toBe(230);
+    expect(result.deposit).toBe(0);
+    expect(result.remaining_value).toBe(230);
+    expect(result.client_first_name).toBe("Rodrigo");
+    const stored = appointments.find(
+      (a) => a.id === "22222222-2222-4222-8222-222222222222"
+    );
+    expect(stored?.value).toBe(230);
+    expect(stored?.deposit).toBe(0);
+  });
+
+  it("updates total value and deposit together", async () => {
+    const { db, appointments } = createInMemoryCheckoutAdapter();
+    // 1111...: value 900, deposit 200, Confirmado
+    const result = await performUpdateAppointmentValue(db, {
+      appointment_id: "11111111-1111-4111-8111-111111111111",
+      total_value: 230,
+      deposit: 50,
+    });
+    expect(result.previous_total_value).toBe(900);
+    expect(result.previous_deposit).toBe(200);
+    expect(result.total_value).toBe(230);
+    expect(result.deposit).toBe(50);
+    expect(result.remaining_value).toBe(180);
+    const stored = appointments.find(
+      (a) => a.id === "11111111-1111-4111-8111-111111111111"
+    );
+    expect(stored?.value).toBe(230);
+    expect(stored?.deposit).toBe(50);
+  });
+
+  it("zeroes a session with no receipt when deposit is also zeroed", async () => {
+    const { db } = createInMemoryCheckoutAdapter();
+    const result = await performUpdateAppointmentValue(db, {
+      appointment_id: "11111111-1111-4111-8111-111111111111",
+      total_value: 0,
+      deposit: 0,
+    });
+    expect(result.total_value).toBe(0);
+    expect(result.deposit).toBe(0);
+    expect(result.remaining_value).toBe(0);
+  });
+
+  it("rejects deposit greater than total, including kept deposit", async () => {
+    const { db } = createInMemoryCheckoutAdapter();
+    await expect(
+      performUpdateAppointmentValue(db, {
+        appointment_id: "22222222-2222-4222-8222-222222222222",
+        total_value: 100,
+        deposit: 150,
+      })
+    ).rejects.toThrow(/sinal não pode ser maior/i);
+    // Existing deposit 200 kept while zeroing total must also be rejected.
+    await expect(
+      performUpdateAppointmentValue(db, {
+        appointment_id: "11111111-1111-4111-8111-111111111111",
+        total_value: 0,
+      })
+    ).rejects.toThrow(/deposit: 0/i);
+  });
+
+  it("rejects unknown appointment and negative values", async () => {
+    const { db } = createInMemoryCheckoutAdapter();
+    await expect(
+      performUpdateAppointmentValue(db, {
+        appointment_id: "99999999-9999-4999-8999-999999999999",
+        total_value: 230,
+      })
+    ).rejects.toThrow(/não encontrado/i);
+    await expect(
+      performUpdateAppointmentValue(db, {
+        appointment_id: "22222222-2222-4222-8222-222222222222",
+        total_value: -10,
+      })
+    ).rejects.toThrow(/Valor total inválido/i);
+    await expect(
+      performUpdateAppointmentValue(db, {
+        appointment_id: "22222222-2222-4222-8222-222222222222",
+        total_value: 230,
+        deposit: -1,
+      })
+    ).rejects.toThrow(/sinal inválido/i);
+  });
+
+  it("blocks editing a concluded/checked-out session", async () => {
+    const { db, appointments } = createInMemoryCheckoutAdapter();
+    const target = appointments.find(
+      (a) => a.id === "22222222-2222-4222-8222-222222222222"
+    );
+    if (target) target.status = "Concluído";
+    await expect(
+      performUpdateAppointmentValue(db, {
+        appointment_id: "22222222-2222-4222-8222-222222222222",
+        total_value: 230,
+      })
+    ).rejects.toThrow(/já teve baixa/i);
+    expect(target?.value).toBe(650);
+  });
+});
+
+describe("set_client_fixed_value & get_clients_pricing", () => {
+  it("sets fixed value by exact name and clears it with null", async () => {
+    const { db, clients } = createInMemoryCheckoutAdapter();
+    const set = await performSetClientFixedValue(db, {
+      client_name: "rodrigo silva",
+      fixed_value: 235,
+    });
+    expect(set.ok).toBe(true);
+    expect(set.client_first_name).toBe("Rodrigo");
+    expect(set.previous_fixed_value).toBeNull();
+    expect(set.fixed_value).toBe(235);
+    expect(clients.find((c) => c.id === "c1")?.fixed_session_value).toBe(235);
+
+    const cleared = await performSetClientFixedValue(db, {
+      client_name: "Rodrigo Silva",
+      fixed_value: null,
+    });
+    expect(cleared.previous_fixed_value).toBe(235);
+    expect(cleared.fixed_value).toBeNull();
+    expect(clients.find((c) => c.id === "c1")?.fixed_session_value).toBeNull();
+  });
+
+  it("rejects negative fixed value, unknown and ambiguous clients", async () => {
+    const { db } = createInMemoryCheckoutAdapter();
+    await expect(
+      performSetClientFixedValue(db, { client_name: "Mariana Costa", fixed_value: -5 })
+    ).rejects.toThrow(/Valor fixo inválido/i);
+    await expect(
+      performSetClientFixedValue(db, { client_name: "Ninguém", fixed_value: 235 })
+    ).rejects.toThrow(/não encontrado/i);
+    // Two Rodrigos: partial name is ambiguous.
+    await expect(
+      performSetClientFixedValue(db, { client_name: "Rodrigo", fixed_value: 235 })
+    ).rejects.toThrow(/mais de um cliente/i);
+  });
+
+  it("create_appointment uses client fixed value when total_value is omitted", async () => {
+    const { db, appointments } = createInMemoryCheckoutAdapter();
+    await performSetClientFixedValue(db, {
+      client_name: "Mariana Costa",
+      fixed_value: 235,
+    });
+
+    const created = await performCreateAppointment(db, {
+      client_name: "Mariana Costa",
+      date: "2026-12-22",
+      start_time: "10:00",
+    });
+    expect(created.total_value).toBe(235);
+    expect(created.used_client_fixed_value).toBe(true);
+    expect(created.remaining_value).toBe(235);
+    expect(
+      appointments.find((a) => a.id === created.appointment_id)?.value
+    ).toBe(235);
+
+    // Explicit total_value wins over the fixed value.
+    const explicit = await performCreateAppointment(db, {
+      client_name: "Mariana Costa",
+      date: "2026-12-23",
+      start_time: "10:00",
+      total_value: 350,
+    });
+    expect(explicit.total_value).toBe(350);
+    expect(explicit.used_client_fixed_value).toBe(false);
+
+    // Client without fixed value keeps default 0.
+    const noFixed = await performCreateAppointment(db, {
+      client_name: "Rodrigo Almeida",
+      date: "2026-12-24",
+      start_time: "10:00",
+    });
+    expect(noFixed.total_value).toBe(0);
+    expect(noFixed.used_client_fixed_value).toBe(false);
+  });
+
+  it("get_clients_pricing lists first names ordered by value with counts", async () => {
+    const { db } = createInMemoryCheckoutAdapter();
+    await performSetClientFixedValue(db, {
+      client_name: "Rodrigo Silva",
+      fixed_value: 350,
+    });
+    await performSetClientFixedValue(db, {
+      client_name: "Mariana Costa",
+      fixed_value: 235,
+    });
+    await performSetClientFixedValue(db, {
+      client_name: "Rodrigo Almeida",
+      fixed_value: 235,
+    });
+
+    const pricing = await performGetClientsPricing(db);
+    expect(pricing.total_clients_with_fixed_value).toBe(3);
+    expect(pricing.clients.map((c) => c.fixed_value)).toEqual([235, 235, 350]);
+    expect(pricing.by_value).toEqual([
+      { fixed_value: 235, clients_count: 2 },
+      { fixed_value: 350, clients_count: 1 },
+    ]);
+    // First name only, no surname/PII leakage.
+    for (const c of pricing.clients) {
+      expect(c.first_name).not.toMatch(/Silva|Costa|Almeida/);
+    }
+  });
+});
+
 describe("Finanças: add_transaction & register_revenue", () => {
   const fixedNow = new Date("2026-12-11T15:00:00Z"); // 12:00 BRT
 
@@ -917,14 +1144,17 @@ describe("MCP protocol & scope isolation", () => {
     );
     expect((forbiddenRes.body as { error: { code: number } }).error.code).toBe(-32003);
 
-    // Key with write:agenda_checkout sees all 13 tools and can run update_appointment_status
+    // Key with write:agenda_checkout sees all 16 tools and can run update_appointment_status
     const listRes = await handleMcpJsonRpc(
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
       async () => dataset
     );
     const tools = (listRes.body as { result: { tools: Array<{ name: string }> } }).result.tools;
-    expect(tools.length).toBe(13);
+    expect(tools.length).toBe(16);
     expect(tools.map((t) => t.name)).toContain("create_appointment");
+    expect(tools.map((t) => t.name)).toContain("update_appointment_value");
+    expect(tools.map((t) => t.name)).toContain("set_client_fixed_value");
+    expect(tools.map((t) => t.name)).toContain("get_clients_pricing");
     expect(tools.map((t) => t.name)).toContain("add_transaction");
     expect(tools.map((t) => t.name)).toContain("register_revenue");
 

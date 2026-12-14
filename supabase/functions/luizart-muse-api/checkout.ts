@@ -58,6 +58,7 @@ export interface CheckoutClientDetails extends ClientRow {
   barter_description?: string | null;
   barter_balance?: number | null;
   barter_history?: unknown;
+  fixed_session_value?: number | null;
 }
 
 export interface CheckoutInventoryDetails extends InventoryItemRow {
@@ -100,6 +101,8 @@ export interface CheckoutDatabaseAdapter {
   ): Promise<void>;
   insertFinancialTransaction(fields: Record<string, unknown>): Promise<string | null>;
   updateClientBarter(clientId: string, fields: Record<string, unknown>): Promise<void>;
+  updateClientFixedValue(clientId: string, value: number | null): Promise<void>;
+  listClientsWithFixedValue(): Promise<CheckoutClientDetails[]>;
   updateInventoryQuantity(itemId: string, quantity: number, updatedAt: string): Promise<void>;
   insertInventoryMovement(fields: Record<string, unknown>): Promise<void>;
 }
@@ -510,12 +513,14 @@ export interface CreateAppointmentInput {
   deposit?: number;
 }
 
-export async function performCreateAppointment(
+/**
+ * Resolve um cliente por client_id (prioridade) ou por nome exato
+ * (case-insensitive). Nome parcial só resolve se houver um único match.
+ */
+export async function resolveClientByNameOrId(
   db: CheckoutDatabaseAdapter,
-  input: CreateAppointmentInput
-) {
-  // 1. Resolver o cliente: client_id tem prioridade; senão, buscar por nome.
-  let client: CheckoutClientDetails | null = null;
+  input: { client_name?: string; client_id?: string }
+): Promise<CheckoutClientDetails> {
   const rawClientId = typeof input.client_id === "string" ? input.client_id.trim() : "";
   const rawClientName =
     typeof input.client_name === "string" ? input.client_name.trim() : "";
@@ -524,36 +529,45 @@ export async function performCreateAppointment(
     if (!isValidUuid(rawClientId)) {
       throw new Error("client_id inválido (UUID esperado).");
     }
-    client = await db.getClientById(rawClientId);
+    const client = await db.getClientById(rawClientId);
     if (!client) {
       throw new Error("Cliente não encontrado para o client_id informado.");
     }
-  } else if (rawClientName) {
+    return client;
+  }
+
+  if (rawClientName) {
     const matches = await db.findClientsByName(rawClientName);
     const needle = rawClientName.toLocaleLowerCase("pt-BR");
     const exact = matches.filter(
       (c) => (c.name || "").trim().toLocaleLowerCase("pt-BR") === needle
     );
-    if (exact.length === 1) {
-      client = exact[0];
-    } else if (exact.length > 1) {
-      throw new Error(
-        "Encontrei mais de um cliente com esse nome. Informe o client_id exato do cliente."
-      );
-    } else if (matches.length === 1) {
-      client = matches[0];
-    } else if (matches.length === 0) {
-      throw new Error(
-        `Cliente "${sanitizeFreeText(rawClientName, 60)}" não encontrado.`
-      );
-    } else {
+    if (exact.length === 1) return exact[0];
+    if (exact.length > 1) {
       throw new Error(
         "Encontrei mais de um cliente com esse nome. Informe o client_id exato do cliente."
       );
     }
-  } else {
-    throw new Error("Informe client_name ou client_id do cliente.");
+    if (matches.length === 1) return matches[0];
+    if (matches.length === 0) {
+      throw new Error(
+        `Cliente "${sanitizeFreeText(rawClientName, 60)}" não encontrado.`
+      );
+    }
+    throw new Error(
+      "Encontrei mais de um cliente com esse nome. Informe o client_id exato do cliente."
+    );
   }
+
+  throw new Error("Informe client_name ou client_id do cliente.");
+}
+
+export async function performCreateAppointment(
+  db: CheckoutDatabaseAdapter,
+  input: CreateAppointmentInput
+) {
+  // 1. Resolver o cliente: client_id tem prioridade; senão, buscar por nome.
+  const client = await resolveClientByNameOrId(db, input);
 
   // 2. Validar data e horários.
   const parsedDate = normalizeDateToIso(input.date);
@@ -584,7 +598,18 @@ export async function performCreateAppointment(
     );
   }
 
-  const totalValue = input.total_value === undefined ? 0 : Number(input.total_value);
+  // Sem total_value informado, cliente de sessões com valor fixo no perfil
+  // usa esse valor como total. total_value informado sempre prevalece.
+  const clientFixedValue =
+    client.fixed_session_value === null || client.fixed_session_value === undefined
+      ? null
+      : Number(client.fixed_session_value);
+  const usedClientFixedValue =
+    input.total_value === undefined && clientFixedValue !== null;
+  const totalValue =
+    input.total_value === undefined
+      ? clientFixedValue ?? 0
+      : Number(input.total_value);
   const depositValue = input.deposit === undefined ? 0 : Number(input.deposit);
   if (!Number.isFinite(totalValue) || totalValue < 0 || totalValue > 500000) {
     throw new Error("Valor total inválido (deve estar entre 0 e 500000).");
@@ -662,6 +687,178 @@ export async function performCreateAppointment(
     total_value: totalValue,
     deposit: depositValue,
     remaining_value: Math.max(0, Number((totalValue - depositValue).toFixed(2))),
+    used_client_fixed_value: usedClientFixedValue,
+  };
+}
+
+export interface UpdateAppointmentValueInput {
+  appointment_id: string;
+  total_value: number;
+  deposit?: number;
+}
+
+/**
+ * Corrige o valor total (e opcionalmente o sinal) de um agendamento ainda
+ * sem baixa. Não cria nem altera lançamento financeiro: sessões já
+ * concluídas/baixadas são bloqueadas para não corromper o financeiro.
+ * Para zerar uma sessão com sinal registrado, informe deposit: 0.
+ */
+export async function performUpdateAppointmentValue(
+  db: CheckoutDatabaseAdapter,
+  input: UpdateAppointmentValueInput
+) {
+  if (!isValidUuid(input.appointment_id)) {
+    throw new Error("appointment_id inválido (UUID esperado).");
+  }
+
+  if (input.total_value === undefined || input.total_value === null) {
+    throw new Error("Informe total_value (valor total da sessão em R$, pode ser 0).");
+  }
+  const totalValue = Number(
+    Number(input.total_value).toFixed(2)
+  );
+  if (!Number.isFinite(totalValue) || totalValue < 0 || totalValue > 500000) {
+    throw new Error("Valor total inválido (deve estar entre 0 e 500000).");
+  }
+
+  let depositValue: number | undefined;
+  if (input.deposit !== undefined && input.deposit !== null) {
+    depositValue = Number(Number(input.deposit).toFixed(2));
+    if (!Number.isFinite(depositValue) || depositValue < 0 || depositValue > 500000) {
+      throw new Error("Valor do sinal inválido (deve estar entre 0 e 500000).");
+    }
+  }
+
+  const appt = await db.getAppointmentById(input.appointment_id);
+  if (!appt) {
+    throw new Error("Agendamento não encontrado.");
+  }
+
+  if (
+    appt.status === "Concluído" ||
+    (await db.hasFinalSessionFinancialForAppointment(appt.id))
+  ) {
+    throw new Error(
+      "Este agendamento já teve baixa (sessão concluída) e o valor não pode ser editado por este comando, para não corromper o lançamento financeiro."
+    );
+  }
+
+  const previousTotalValue = Number(appt.value || 0);
+  const previousDeposit = Number(appt.deposit || 0);
+  const finalDeposit = depositValue === undefined ? previousDeposit : depositValue;
+
+  if (finalDeposit > totalValue) {
+    throw new Error(
+      "O sinal não pode ser maior que o valor total da sessão. Se a sessão não terá recebimento, informe também deposit: 0."
+    );
+  }
+
+  await db.updateAppointment(appt.id, {
+    value: totalValue,
+    deposit: finalDeposit,
+  });
+
+  const client = appt.client_id ? await db.getClientById(appt.client_id) : null;
+  const safeNameMap = buildSafeClientNameMap(client ? [client] : []);
+  const firstName = (client && safeNameMap.get(client.id)) || "Cliente";
+
+  return {
+    ok: true,
+    appointment_id: appt.id,
+    client_first_name: firstName,
+    date: normalizeDateToIso(appt.date) || appt.date,
+    start_time: sanitizeFreeText(appt.start_time, 10) || "—",
+    end_time: sanitizeFreeText(appt.end_time, 10) || "—",
+    type: sanitizeFreeText(appt.type, 40) || "Tatuagem",
+    status: sanitizeFreeText(appt.status, 30) || "Agendado",
+    previous_total_value: previousTotalValue,
+    previous_deposit: previousDeposit,
+    total_value: totalValue,
+    deposit: finalDeposit,
+    remaining_value: Math.max(0, Number((totalValue - finalDeposit).toFixed(2))),
+  };
+}
+
+export interface SetClientFixedValueInput {
+  client_name?: string;
+  client_id?: string;
+  fixed_value: number | null;
+}
+
+/**
+ * Define (ou limpa, com fixed_value: null) o valor fixo por sessão no
+ * perfil do cliente. Não altera agendamentos já criados: para corrigir
+ * uma sessão específica, use update_appointment_value.
+ */
+export async function performSetClientFixedValue(
+  db: CheckoutDatabaseAdapter,
+  input: SetClientFixedValueInput
+) {
+  if (input.fixed_value === undefined) {
+    throw new Error(
+      "Informe fixed_value (valor fixo por sessão em R$) ou null para limpar o valor fixo."
+    );
+  }
+
+  let fixedValue: number | null = null;
+  if (input.fixed_value !== null) {
+    fixedValue = Number(Number(input.fixed_value).toFixed(2));
+    if (!Number.isFinite(fixedValue) || fixedValue < 0 || fixedValue > 500000) {
+      throw new Error("Valor fixo inválido (deve estar entre 0 e 500000, ou null).");
+    }
+  }
+
+  const client = await resolveClientByNameOrId(db, input);
+  const previousFixedValue =
+    client.fixed_session_value === null || client.fixed_session_value === undefined
+      ? null
+      : Number(client.fixed_session_value);
+
+  await db.updateClientFixedValue(client.id, fixedValue);
+
+  const safeNameMap = buildSafeClientNameMap([client]);
+  return {
+    ok: true,
+    client_first_name: safeNameMap.get(client.id) || "Cliente",
+    previous_fixed_value: previousFixedValue,
+    fixed_value: fixedValue,
+  };
+}
+
+/**
+ * Métrica de precificação: clientes com valor fixo por sessão
+ * (apenas primeiro nome), ordenados por valor, com contagem por valor.
+ */
+export async function performGetClientsPricing(db: CheckoutDatabaseAdapter) {
+  const clients = (await db.listClientsWithFixedValue()).filter(
+    (c) => c.fixed_session_value !== null && c.fixed_session_value !== undefined
+  );
+  const safeNameMap = buildSafeClientNameMap(clients);
+
+  const items = clients
+    .map((c) => ({
+      first_name: safeNameMap.get(c.id) || "Cliente",
+      fixed_value: Number(Number(c.fixed_session_value).toFixed(2)),
+    }))
+    .sort(
+      (a, b) =>
+        a.fixed_value - b.fixed_value ||
+        a.first_name.localeCompare(b.first_name, "pt-BR")
+    );
+
+  const byValueMap = new Map<number, number>();
+  for (const item of items) {
+    byValueMap.set(item.fixed_value, (byValueMap.get(item.fixed_value) || 0) + 1);
+  }
+  const byValue = [...byValueMap.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([fixed_value, clients_count]) => ({ fixed_value, clients_count }));
+
+  return {
+    ok: true,
+    total_clients_with_fixed_value: items.length,
+    clients: items,
+    by_value: byValue,
   };
 }
 
