@@ -3,7 +3,10 @@ import {
   CLIENT_CANCELLATION_REASONS,
   performCheckoutAppointment,
   performCreateAppointment,
+  performGetClientsPricing,
+  performSetClientFixedValue,
   performUpdateAppointmentStatus,
+  performUpdateAppointmentValue,
   STUDIO_CANCELLATION_REASONS,
   VALID_APPOINTMENT_TYPES,
   VALID_CHECKOUT_STATUSES,
@@ -11,6 +14,8 @@ import {
   type CheckoutAppointmentInput,
   type CheckoutDatabaseAdapter,
   type CreateAppointmentInput,
+  type SetClientFixedValueInput,
+  type UpdateAppointmentValueInput,
   type UpdateStatusInput,
 } from "./checkout.ts";
 import {
@@ -46,6 +51,8 @@ export interface McpToolDefinition {
 export const WRITE_TOOLS = new Set([
   "create_appointment",
   "update_appointment_status",
+  "update_appointment_value",
+  "set_client_fixed_value",
   "checkout_appointment",
 ]);
 
@@ -255,7 +262,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "create_appointment",
     description:
-      "Cria um novo agendamento (tatuagem ou mentoria) para um cliente já cadastrado, validando conflitos de horário e bloqueios de agenda. Informe client_name ou client_id (se houver mais de um cliente com o mesmo nome, use o client_id). Não cria lançamento financeiro: o valor fica como a receber (ou 0 para permuta, quando o cliente já tem permuta no cadastro).",
+      "Cria um novo agendamento (tatuagem ou mentoria) para um cliente já cadastrado, validando conflitos de horário e bloqueios de agenda. Informe client_name ou client_id (se houver mais de um cliente com o mesmo nome, use o client_id). Não cria lançamento financeiro: o valor fica como a receber (ou 0 para permuta, quando o cliente já tem permuta no cadastro). Se total_value não for informado e o cliente tiver valor fixo por sessão no perfil, o valor fixo é usado como total.",
     inputSchema: {
       type: "object",
       properties: {
@@ -286,7 +293,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         total_value: {
           type: "number",
-          description: "Valor total da sessão em R$ (padrão: 0). Para permuta, use 0.",
+          description: "Valor total da sessão em R$ (padrão: valor fixo do cliente, se houver; senão 0). Para permuta, use 0.",
         },
         deposit: {
           type: "number",
@@ -300,6 +307,66 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "update_appointment_value",
+    description:
+      "Corrige o valor total (e opcionalmente o sinal) de um agendamento ainda sem baixa, pelo appointment_id. Use get_appointment_checkout_preview antes para obter o appointment_id. Bloqueia sessões já concluídas/baixadas para não corromper o lançamento financeiro. Para zerar uma sessão sem recebimento que tem sinal registrado, informe também deposit: 0. Não cria nem altera lançamento financeiro.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        appointment_id: {
+          type: "string",
+          description: "UUID do agendamento retornado por get_appointment_checkout_preview.",
+        },
+        total_value: {
+          type: "number",
+          description: "Novo valor total da sessão em R$ (obrigatório, maior ou igual a 0; use 0 para sessão sem recebimento).",
+        },
+        deposit: {
+          type: "number",
+          description: "Novo sinal em R$ (opcional; padrão: manter o sinal atual; não pode ser maior que o valor total).",
+        },
+      },
+      required: ["appointment_id", "total_value"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "set_client_fixed_value",
+    description:
+      "Define o valor fixo por sessão no perfil de um cliente de sessões (ex.: 'ajusta esse cliente para valor fixo de 235'), ou limpa com fixed_value: null. Não altera agendamentos já criados; novos agendamentos sem total_value passam a usar o valor fixo. Para corrigir uma sessão específica, use update_appointment_value.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        client_name: {
+          type: "string",
+          description: "Nome do cliente (obrigatório, salvo se client_id for informado).",
+        },
+        client_id: {
+          type: "string",
+          description: "UUID do cliente (use quando houver mais de um cliente com o mesmo nome).",
+        },
+        fixed_value: {
+          type: ["number", "null"],
+          description: "Valor fixo por sessão em R$ (maior ou igual a 0), ou null para limpar o valor fixo.",
+        },
+      },
+      required: ["fixed_value"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
       openWorldHint: false,
     },
   },
@@ -424,6 +491,22 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: "get_clients_pricing",
+    description:
+      "Métrica de precificação: lista os clientes com valor fixo por sessão (apenas primeiro nome e valor), ordenados por valor, com a contagem de clientes por valor/faixa. Sem dados pessoais.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
     name: "get_inventory_alerts",
     description:
       "Retorna alertas de estoque baixo, itens vencidos ou vencendo nos próximos 30 dias e valor total em estoque.",
@@ -532,6 +615,18 @@ async function executeTool(
         ctx.checkoutDb,
         args as unknown as UpdateStatusInput
       );
+    case "update_appointment_value":
+      return performUpdateAppointmentValue(
+        ctx.checkoutDb,
+        args as unknown as UpdateAppointmentValueInput
+      );
+    case "set_client_fixed_value":
+      return performSetClientFixedValue(
+        ctx.checkoutDb,
+        args as unknown as SetClientFixedValueInput
+      );
+    case "get_clients_pricing":
+      return performGetClientsPricing(ctx.checkoutDb);
     case "checkout_appointment":
       return performCheckoutAppointment(
         ctx.checkoutDb,
@@ -598,6 +693,8 @@ export async function handleMcpJsonRpc(
             updateMentorshipMeetingByAppointment: async () => {},
             insertFinancialTransaction: async () => null,
             updateClientBarter: async () => {},
+            updateClientFixedValue: async () => {},
+            listClientsWithFixedValue: async () => [],
             updateInventoryQuantity: async () => {},
             insertInventoryMovement: async () => {},
           },
@@ -662,7 +759,7 @@ export async function handleMcpJsonRpc(
           },
           serverInfo: {
             name: "noxus-luizart-reports",
-            version: "1.3.0",
+            version: "1.4.0",
           },
           instructions:
             "Conector do estúdio Noxus Luizart. Use get_daily_briefing para relatórios e get_appointment_checkout_preview antes de update_appointment_status ou checkout_appointment. Apresente apenas o primeiro nome dos clientes conforme retornado pela API.",

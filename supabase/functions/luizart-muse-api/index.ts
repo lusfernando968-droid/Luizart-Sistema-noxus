@@ -4,13 +4,18 @@ import {
   isFinalSessionTransaction,
   performCheckoutAppointment,
   performCreateAppointment,
+  performGetClientsPricing,
+  performSetClientFixedValue,
   performUpdateAppointmentStatus,
+  performUpdateAppointmentValue,
   type CheckoutAppointmentDetails,
   type CheckoutAppointmentInput,
   type CheckoutClientDetails,
   type CheckoutDatabaseAdapter,
   type CheckoutInventoryDetails,
   type CreateAppointmentInput,
+  type SetClientFixedValueInput,
+  type UpdateAppointmentValueInput,
   type UpdateStatusInput,
 } from "./checkout.ts";
 import {
@@ -89,6 +94,8 @@ interface SupabaseQueryChain {
   select(columns: string): SupabaseQueryChain;
   eq(column: string, value: unknown): SupabaseQueryChain;
   ilike(column: string, pattern: string): SupabaseQueryChain;
+  not(column: string, operator: string, value: unknown): SupabaseQueryChain;
+  order(column: string, options?: { ascending?: boolean }): SupabaseQueryChain;
   limit(count: number): SupabaseQueryChain;
   insert(rows: Record<string, unknown>[]): SupabaseQueryChain;
   update(fields: Record<string, unknown>): SupabaseQueryChain;
@@ -121,7 +128,7 @@ function createCheckoutAdapter(supabaseAdmin: SupabaseSchemaClient): CheckoutDat
       const { data, error } = await supabaseAdmin
         .from("clientes")
         .select(
-          "id, name, status, is_student, is_barter, is_waitlist, created_at, barter_description, barter_balance, barter_history"
+          "id, name, status, is_student, is_barter, is_waitlist, created_at, barter_description, barter_balance, barter_history, fixed_session_value"
         )
         .eq("id", id)
         .maybeSingle();
@@ -137,7 +144,7 @@ function createCheckoutAdapter(supabaseAdmin: SupabaseSchemaClient): CheckoutDat
       const { data, error } = await supabaseAdmin
         .from("clientes")
         .select(
-          "id, name, status, is_student, is_barter, is_waitlist, created_at, barter_description, barter_balance, barter_history"
+          "id, name, status, is_student, is_barter, is_waitlist, created_at, barter_description, barter_balance, barter_history, fixed_session_value"
         )
         .ilike("name", `%${needle}%`)
         .limit(50);
@@ -234,6 +241,24 @@ function createCheckoutAdapter(supabaseAdmin: SupabaseSchemaClient): CheckoutDat
         .update(fields)
         .eq("id", clientId);
       if (error) throw new Error(error.message);
+    },
+
+    async updateClientFixedValue(clientId: string, value: number | null) {
+      const { error } = await supabaseAdmin
+        .from("clientes")
+        .update({ fixed_session_value: value })
+        .eq("id", clientId);
+      if (error) throw new Error(error.message);
+    },
+
+    async listClientsWithFixedValue() {
+      const { data, error } = await supabaseAdmin
+        .from("clientes")
+        .select("id, name, fixed_session_value")
+        .not("fixed_session_value", "is", null)
+        .order("fixed_session_value", { ascending: true });
+      if (error) throw new Error(error.message);
+      return (data as CheckoutClientDetails[]) || [];
     },
 
     async updateInventoryQuantity(itemId: string, quantity: number, updatedAt: string) {
@@ -594,7 +619,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
     req.method === "POST" &&
     (subPath === "/appointment-status" ||
       subPath === "/checkout" ||
-      subPath === "/create-appointment")
+      subPath === "/create-appointment" ||
+      subPath === "/update-appointment-value" ||
+      subPath === "/set-client-fixed-value")
   ) {
     if (!keyRow.scopes.includes("write:agenda_checkout")) {
       await writeAudit({
@@ -623,6 +650,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
           ? await performUpdateAppointmentStatus(checkoutDb, body as UpdateStatusInput)
           : subPath === "/create-appointment"
           ? await performCreateAppointment(checkoutDb, body as CreateAppointmentInput)
+          : subPath === "/update-appointment-value"
+          ? await performUpdateAppointmentValue(
+              checkoutDb,
+              body as UpdateAppointmentValueInput
+            )
+          : subPath === "/set-client-fixed-value"
+          ? await performSetClientFixedValue(
+              checkoutDb,
+              body as SetClientFixedValueInput
+            )
           : await performCheckoutAppointment(checkoutDb, body as CheckoutAppointmentInput);
 
       await writeAudit({
@@ -767,6 +804,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
       const yearParam = url.searchParams.get("year")
         ? Number(url.searchParams.get("year"))
         : undefined;
+
+      if (subPath === "/clients-pricing") {
+        const pricing = await performGetClientsPricing(checkoutDb);
+        await writeAudit({
+          keyId: keyRow.id,
+          keyPrefix: keyRow.key_prefix,
+          transport: "rest",
+          action: "GET /clients-pricing",
+          statusCode: 200,
+        });
+        return jsonResponse(pricing, 200);
+      }
 
       if (subPath === "/checkout-preview") {
         const preview = await fetchCheckoutPreview(
