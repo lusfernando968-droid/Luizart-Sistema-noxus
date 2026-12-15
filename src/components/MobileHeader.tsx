@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { cn } from "@/lib/utils";
-import { User, LogOut, X, ChevronRight, Menu, LayoutDashboard, Calendar, Users, DollarSign, GraduationCap, Target, Package, Settings } from "lucide-react";
+import { User, LogOut, X, ChevronRight, Menu, LayoutDashboard, Calendar, Users, DollarSign, GraduationCap, Target, Package, Settings, Instagram } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 
@@ -70,6 +70,7 @@ export function MobileHeader() {
     { title: "Estoque", path: "/estoque", icon: Package },
     { title: "Cursos", path: "/cursos", icon: GraduationCap },
     { title: "Mentorias", path: "/mentorias", icon: Target },
+    { title: "Instagram", path: "/instagram", icon: Instagram },
     { title: "Meu Perfil", path: "/perfil", icon: User },
     { title: "Configurações", path: "/configuracoes", icon: Settings },
   ];

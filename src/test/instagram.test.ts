@@ -1,0 +1,226 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildMetrics,
+  estimateTokenExpiry,
+  isPlausibleInstagramToken,
+  labelViewsByFormat,
+  parseBreakdown,
+  parseFollowsAndUnfollows,
+  parseMediaItem,
+  parseProfile,
+  parseRefreshResponse,
+  parseTotalValueInsights,
+  periodRange,
+  shouldRefreshToken,
+  sortTopMedia,
+  tokenDaysLeft,
+} from "../../supabase/functions/instagram-insights/instagram.ts";
+
+// Fixtures sintéticas no formato da Instagram API with Instagram Login.
+// NÃO são dados reais da @luizzz.art.
+const profileFixture = {
+  user_id: "17841400000000000",
+  username: "conta.exemplo",
+  name: "Conta Exemplo",
+  account_type: "CREATOR",
+  profile_picture_url: "https://example.com/pic.jpg",
+  followers_count: 1234,
+  follows_count: 321,
+  media_count: 42,
+};
+
+const totalsFixture = {
+  data: [
+    { name: "views", period: "day", total_value: { value: 10000 } },
+    { name: "reach", period: "day", total_value: { value: 4000 } },
+    { name: "total_interactions", period: "day", total_value: { value: 500 } },
+    { name: "profile_links_taps", period: "day", total_value: { value: 25 } },
+  ],
+};
+
+const followsFixture = {
+  data: [
+    {
+      name: "follows_and_unfollows",
+      total_value: {
+        value: 130,
+        breakdowns: [
+          {
+            dimension_keys: ["follow_type"],
+            results: [
+              { dimension_values: ["FOLLOWER"], value: 80 },
+              { dimension_values: ["NON_FOLLOWER"], value: 50 },
+            ],
+          },
+        ],
+      },
+    },
+  ],
+};
+
+const viewsByFormatFixture = {
+  data: [
+    {
+      name: "views",
+      total_value: {
+        value: 10000,
+        breakdowns: [
+          {
+            dimension_keys: ["media_product_type"],
+            results: [
+              { dimension_values: ["STORY"], value: 7000 },
+              { dimension_values: ["FEED"], value: 2500 },
+              { dimension_values: ["REELS"], value: 500 },
+            ],
+          },
+        ],
+      },
+    },
+  ],
+};
+
+describe("instagram profile parsing", () => {
+  it("parses a valid profile", () => {
+    const profile = parseProfile(profileFixture);
+    expect(profile?.username).toBe("conta.exemplo");
+    expect(profile?.followersCount).toBe(1234);
+    expect(profile?.mediaCount).toBe(42);
+  });
+
+  it("rejects payloads without id or username", () => {
+    expect(parseProfile(null)).toBeNull();
+    expect(parseProfile({ username: "x" })).toBeNull();
+    expect(parseProfile({ user_id: "1" })).toBeNull();
+  });
+
+  it("keeps missing counts as null instead of zero", () => {
+    const profile = parseProfile({ user_id: "1", username: "x" });
+    expect(profile?.followersCount).toBeNull();
+  });
+});
+
+describe("instagram insights parsing", () => {
+  it("reads total_value metrics by name", () => {
+    const totals = parseTotalValueInsights(totalsFixture);
+    expect(totals.views).toBe(10000);
+    expect(totals.profile_links_taps).toBe(25);
+    expect(totals.likes).toBeUndefined();
+  });
+
+  it("builds metrics and marks missing ones unavailable", () => {
+    const { metrics, unavailable } = buildMetrics(
+      parseTotalValueInsights(totalsFixture),
+      followsFixture
+    );
+    expect(metrics.views).toBe(10000);
+    expect(metrics.follows).toBe(80);
+    expect(metrics.unfollows).toBe(50);
+    expect(metrics.netFollowers).toBe(30);
+    expect(metrics.likes).toBeNull();
+    expect(unavailable).toContain("likes");
+    expect(unavailable).not.toContain("views");
+  });
+
+  it("parses follows/unfollows breakdown and net", () => {
+    expect(parseFollowsAndUnfollows(followsFixture)).toEqual({
+      follows: 80,
+      unfollows: 50,
+      netFollowers: 30,
+    });
+    expect(parseFollowsAndUnfollows(null)).toEqual({
+      follows: null,
+      unfollows: null,
+      netFollowers: null,
+    });
+  });
+
+  it("parses and labels views by format, sorted desc", () => {
+    const rows = labelViewsByFormat(parseBreakdown(viewsByFormatFixture, "views"));
+    expect(rows).toEqual([
+      { label: "Stories", value: 7000 },
+      { label: "Posts", value: 2500 },
+      { label: "Reels", value: 500 },
+    ]);
+  });
+
+  it("parses media with insights overriding like/comment counts", () => {
+    const item = parseMediaItem(
+      {
+        id: "media-1",
+        caption: "legenda de teste",
+        media_type: "IMAGE",
+        media_product_type: "FEED",
+        permalink: "https://www.instagram.com/p/exemplo/",
+        timestamp: "2026-12-01T12:00:00+0000",
+        like_count: 10,
+        comments_count: 2,
+      },
+      { views: 999, likes: 12, saved: 3 }
+    );
+    expect(item?.views).toBe(999);
+    expect(item?.likes).toBe(12);
+    expect(item?.comments).toBe(2);
+    expect(item?.saves).toBe(3);
+    expect(item?.shares).toBeNull();
+  });
+
+  it("sorts top media by views then likes, nulls last", () => {
+    const sorted = sortTopMedia([
+      parseMediaItem({ id: "a", like_count: 100 }, {})!,
+      parseMediaItem({ id: "b" }, { views: 50, likes: 1 })!,
+      parseMediaItem({ id: "c" }, { views: 50, likes: 9 })!,
+    ]);
+    expect(sorted.map((item) => item.id)).toEqual(["c", "b", "a"]);
+  });
+});
+
+describe("instagram token lifecycle", () => {
+  const now = new Date("2026-12-15T12:00:00Z");
+
+  it("estimates 60-day expiry", () => {
+    expect(tokenDaysLeft(estimateTokenExpiry(now).toISOString(), now)).toBe(60);
+  });
+
+  it("refreshes when close to expiry", () => {
+    const expiresSoon = new Date(now.getTime() + 5 * 86400000).toISOString();
+    expect(shouldRefreshToken(expiresSoon, now.toISOString(), now)).toBe(true);
+  });
+
+  it("refreshes when stale for a week even with distant expiry", () => {
+    const expiresFar = new Date(now.getTime() + 50 * 86400000).toISOString();
+    const lastWeek = new Date(now.getTime() - 8 * 86400000).toISOString();
+    expect(shouldRefreshToken(expiresFar, lastWeek, now)).toBe(true);
+    expect(shouldRefreshToken(expiresFar, null, now)).toBe(true);
+  });
+
+  it("does not refresh a fresh token", () => {
+    const expiresFar = new Date(now.getTime() + 50 * 86400000).toISOString();
+    const yesterday = new Date(now.getTime() - 86400000).toISOString();
+    expect(shouldRefreshToken(expiresFar, yesterday, now)).toBe(false);
+  });
+
+  it("parses refresh response with expires_in", () => {
+    const parsed = parseRefreshResponse(
+      { access_token: "token-de-teste", expires_in: 5184000 },
+      now
+    );
+    expect(parsed?.accessToken).toBe("token-de-teste");
+    expect(tokenDaysLeft(parsed!.expiresAt, now)).toBe(60);
+    expect(parseRefreshResponse({}, now)).toBeNull();
+  });
+
+  it("validates plausible tokens", () => {
+    expect(isPlausibleInstagramToken("IGAA" + "x".repeat(60))).toBe(true);
+    expect(isPlausibleInstagramToken("curto")).toBe(false);
+    expect(isPlausibleInstagramToken("tem espaco " + "x".repeat(60))).toBe(false);
+    expect(isPlausibleInstagramToken(null)).toBe(false);
+  });
+});
+
+describe("instagram period helpers", () => {
+  it("builds a 30-day range ending today (America/Sao_Paulo)", () => {
+    const range = periodRange(new Date("2026-12-15T15:00:00Z"), 30);
+    expect(range.until).toBe("2026-12-15");
+    expect(range.since).toBe("2026-11-16");
+  });
+});
