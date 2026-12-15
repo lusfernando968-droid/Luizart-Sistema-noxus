@@ -26,6 +26,7 @@ import {
   Target,
   Compass,
   Package,
+  Instagram,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -70,6 +71,7 @@ export function AppSidebar() {
     { title: "Estoque", path: "/estoque", icon: Package },
     { title: "Cursos", path: "/cursos", icon: GraduationCap },
     { title: "Mentorias", path: "/mentorias", icon: Target },
+    { title: "Instagram", path: "/instagram", icon: Instagram },
   ];
 
   const isDemoMode = localStorage.getItem("noxus_demo_mode") === "true";
