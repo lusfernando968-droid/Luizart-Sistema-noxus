@@ -53,6 +53,7 @@ interface Client {
   waitlist_notes?: string;
   waitlist_added_at?: string;
   uses_anesthetic_cream?: boolean;
+  fixed_session_value?: number | null;
 
   lastVisit?: string;
 }
@@ -161,6 +162,9 @@ const Clients = () => {
   const [notesExpanded, setNotesExpanded] = useState(true);
   const [sessionsExpanded, setSessionsExpanded] = useState(false);
   const [clientActionsModalOpen, setClientActionsModalOpen] = useState(false);
+  const [fixedValueModalOpen, setFixedValueModalOpen] = useState(false);
+  const [fixedValueInput, setFixedValueInput] = useState(0);
+  const [savingFixedValue, setSavingFixedValue] = useState(false);
 
   // Permuta States
   const [barterExpanded, setBarterExpanded] = useState(true);
@@ -261,7 +265,8 @@ const Clients = () => {
         is_waitlist: Boolean(c.is_waitlist),
         waitlist_notes: c.waitlist_notes || "",
         waitlist_added_at: c.waitlist_added_at || "",
-        uses_anesthetic_cream: Boolean(c.uses_anesthetic_cream)
+        uses_anesthetic_cream: Boolean(c.uses_anesthetic_cream),
+        fixed_session_value: c.fixed_session_value != null ? Number(c.fixed_session_value) : null
       }));
 
       setClients(formatted);
@@ -543,6 +548,37 @@ const Clients = () => {
       toast.error('Erro ao atualizar cliente.');
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleOpenFixedValueConfig = () => {
+    if (!selectedClient) return;
+    setFixedValueInput(Number(selectedClient.fixed_session_value || 0));
+    setFixedValueModalOpen(true);
+  };
+
+  const handleSaveFixedValue = async (value: number | null) => {
+    if (!selectedClient) return;
+    if (value != null && (Number.isNaN(value) || value < 0)) {
+      toast.error("Informe um valor válido, maior ou igual a zero.");
+      return;
+    }
+    setSavingFixedValue(true);
+    try {
+      const { error } = await supabase
+        .from('clientes')
+        .update({ fixed_session_value: value })
+        .eq('id', selectedClient.id);
+      if (error) throw error;
+      setClients(prev => prev.map(c => c.id === selectedClient.id ? { ...c, fixed_session_value: value } : c));
+      setSelectedClient(prev => prev ? { ...prev, fixed_session_value: value } : prev);
+      setFixedValueModalOpen(false);
+      toast.success(value != null ? "Valor fixo de sessão salvo!" : "Valor fixo de sessão removido.");
+    } catch (error) {
+      console.error('Erro ao salvar valor fixo:', error);
+      toast.error("Erro ao salvar o valor fixo de sessão.");
+    } finally {
+      setSavingFixedValue(false);
     }
   };
 
@@ -1345,6 +1381,12 @@ const Clients = () => {
                                 Pomada Anestésica (+1h)
                               </span>
                             )}
+                            {selectedClient.fixed_session_value != null && (
+                              <span className="bg-muted text-foreground border border-border px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider flex items-center gap-1">
+                                <Zap className="w-3 h-3" />
+                                Sessão fixa: {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(selectedClient.fixed_session_value))}
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-2 text-xs sm:text-sm text-muted-foreground font-medium mt-1 flex-wrap">
                             {selectedClient.phone && selectedClient.phone !== "Não informado" ? (
@@ -1415,6 +1457,26 @@ const Clients = () => {
                           <span className="font-bold text-foreground">{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(selectedClient.totalInvoiced || 0)}</span>
                         </div>
                       </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 pt-3.5 border-t border-border/60">
+                      <div className="space-y-0.5 min-w-0">
+                        <span className="text-[11px] font-medium text-muted-foreground block">Valor fixo de sessão</span>
+                        <span className="font-bold text-foreground">
+                          {selectedClient.fixed_session_value != null
+                            ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(selectedClient.fixed_session_value))
+                            : "Não definido"}
+                        </span>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleOpenFixedValueConfig}
+                        className="shrink-0"
+                      >
+                        <Settings className="h-3.5 w-3.5 mr-1.5" />
+                        Configurar
+                      </Button>
                     </div>
                   </div>
 
@@ -3023,6 +3085,60 @@ const Clients = () => {
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsEditingClient(false)}>Cancelar</Button>
             <Button onClick={handleUpdateClient}>Salvar Alterações</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Valor Fixo de Sessão */}
+      <Dialog open={fixedValueModalOpen} onOpenChange={setFixedValueModalOpen}>
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>Valor fixo de sessão</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              Valor aplicado automaticamente nos novos agendamentos
+              {selectedClient ? <> de <span className="font-semibold text-foreground">{selectedClient.name}</span></> : null}.
+            </p>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Valor por sessão</Label>
+              <CurrencyInput
+                value={fixedValueInput}
+                onChange={setFixedValueInput}
+              />
+            </div>
+          </div>
+          <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-between gap-2">
+            {selectedClient?.fixed_session_value != null ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={savingFixedValue}
+                onClick={() => handleSaveFixedValue(null)}
+                className="text-destructive hover:text-destructive"
+              >
+                Remover
+              </Button>
+            ) : (
+              <span />
+            )}
+            <div className="flex gap-2 justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={savingFixedValue}
+                onClick={() => setFixedValueModalOpen(false)}
+              >
+                Cancelar
+              </Button>
+              <Button
+                type="button"
+                disabled={savingFixedValue}
+                onClick={() => handleSaveFixedValue(fixedValueInput)}
+              >
+                {savingFixedValue ? "Salvando..." : "Salvar"}
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>
