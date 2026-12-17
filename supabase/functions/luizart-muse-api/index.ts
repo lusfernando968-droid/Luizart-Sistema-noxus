@@ -29,6 +29,10 @@ import {
   type FinancasDatabaseAdapter,
   type RegisterRevenueInput,
 } from "./financas.ts";
+import {
+  type EstoqueDatabaseAdapter,
+  type InventoryItemRow,
+} from "./estoque.ts";
 import { handleMcpJsonRpc } from "./mcp.ts";
 import {
   buildClientsSummary,
@@ -108,6 +112,10 @@ interface SupabaseQueryChain {
 
 interface SupabaseSchemaClient {
   from(table: string): SupabaseQueryChain;
+  rpc(
+    fn: string,
+    params: Record<string, unknown>
+  ): Promise<{ data: unknown; error: { message: string } | null }>;
 }
 
 function createCheckoutAdapter(supabaseAdmin: SupabaseSchemaClient): CheckoutDatabaseAdapter {
@@ -334,6 +342,46 @@ function createFinancasAdapter(supabasePublic: SupabaseSchemaClient): FinancasDa
         .single();
       if (error) throw new Error(error.message);
       return (data as { id?: string } | null)?.id ?? null;
+    },
+  };
+}
+
+function createEstoqueAdapter(supabaseAdmin: SupabaseSchemaClient): EstoqueDatabaseAdapter {
+  return {
+    async listInventoryItems() {
+      const { data, error } = await supabaseAdmin
+        .from("inventory_items")
+        .select(
+          "id, name, category, unit, quantity, min_quantity, unit_cost, batch_number, expiration_date, supplier, notes, is_sellable, sale_price"
+        )
+        .order("name", { ascending: true });
+      if (error) throw new Error(error.message);
+      return (data as InventoryItemRow[]) || [];
+    },
+    async createInventoryItem(params: Record<string, unknown>) {
+      const { data, error } = await supabaseAdmin.rpc("inventory_create_item", params);
+      if (error) throw new Error(error.message);
+      return data;
+    },
+    async registerInventoryMovement(params: Record<string, unknown>) {
+      const { data, error } = await supabaseAdmin.rpc(
+        "inventory_register_movement",
+        params
+      );
+      if (error) throw new Error(error.message);
+      return data;
+    },
+    async updateInventoryItem(id: string, fields: Record<string, unknown>) {
+      const { data, error } = await supabaseAdmin
+        .from("inventory_items")
+        .update(fields)
+        .eq("id", id)
+        .select(
+          "id, name, category, unit, quantity, min_quantity, unit_cost, batch_number, expiration_date, supplier, notes, is_sellable, sale_price"
+        )
+        .single();
+      if (error) throw new Error(error.message);
+      return data;
     },
   };
 }
@@ -760,6 +808,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
           fetchCheckoutPreview(supabaseAdmin as unknown as SupabaseSchemaClient, date),
         checkoutDb,
         financasDb,
+        estoqueDb: createEstoqueAdapter(
+          supabaseAdmin as unknown as SupabaseSchemaClient
+        ),
       });
       await writeAudit({
         keyId: keyRow.id,

@@ -1292,3 +1292,107 @@ describe("MCP protocol & scope isolation", () => {
     expect(callBody.result.structuredContent.tomorrow.count).toBe(3);
   });
 });
+
+import {
+  performCreateInventoryItem,
+  performListInventoryItems,
+  performRegisterInventoryEntry,
+  performRegisterInventoryExit,
+  type EstoqueDatabaseAdapter,
+  type InventoryItemRow,
+} from "../../supabase/functions/luizart-muse-api/estoque.ts";
+
+describe("Estoque: itens, entrada e baixa", () => {
+  function makeEstoqueDb(): EstoqueDatabaseAdapter & { items: InventoryItemRow[] } {
+    const items: InventoryItemRow[] = [
+      {
+        id: "item-1",
+        name: "Fita Crepe Adesiva",
+        category: "Descartáveis & EPI",
+        unit: "un",
+        quantity: 10,
+        min_quantity: 2,
+        unit_cost: 2.9,
+      },
+    ];
+    return {
+      items,
+      async listInventoryItems() {
+        return items;
+      },
+      async createInventoryItem(params) {
+        const item: InventoryItemRow = {
+          id: `item-${items.length + 1}`,
+          name: String(params.p_name),
+          category: String(params.p_category),
+          unit: String(params.p_unit),
+          quantity: Number(params.p_quantity),
+          min_quantity: Number(params.p_min_quantity),
+          unit_cost: Number(params.p_unit_cost),
+        };
+        items.push(item);
+        return item;
+      },
+      async registerInventoryMovement(params) {
+        const item = items.find((i) => i.id === params.p_item_id)!;
+        const previous = item.quantity;
+        const qty = Number(params.p_quantity);
+        item.quantity =
+          params.p_movement_type === "entrada" ? previous + qty : previous - qty;
+        return {
+          item,
+          movement: { previous_quantity: previous, new_quantity: item.quantity },
+        };
+      },
+      async updateInventoryItem(id, fields) {
+        const item = items.find((i) => i.id === id)!;
+        Object.assign(item, fields);
+        return item;
+      },
+    };
+  }
+
+  it("lista saldos e bloqueia cadastro duplicado", async () => {
+    const db = makeEstoqueDb();
+    const list = await performListInventoryItems(db, {});
+    expect(list.total_items).toBe(1);
+    expect(list.items[0].quantity).toBe(10);
+    await expect(
+      performCreateInventoryItem(db, { name: "fita crepe adesiva" })
+    ).rejects.toThrow(/Já existe/);
+  });
+
+  it("cadastra item novo e dá entrada e baixa com saldo consistente", async () => {
+    const db = makeEstoqueDb();
+    const created = await performCreateInventoryItem(db, {
+      name: "Papel toalha",
+      category: "Descartáveis & EPI",
+      unit: "pct",
+      quantity: 3,
+      min_quantity: 1,
+    });
+    expect(created.item.quantity).toBe(3);
+
+    const entry = await performRegisterInventoryEntry(db, {
+      item_name: "Papel toalha",
+      quantity: 2,
+      reason: "Compra mercado",
+    });
+    expect(entry.new_quantity).toBe(5);
+
+    const exit = await performRegisterInventoryExit(db, {
+      item_name: "Papel toalha",
+      quantity: 5,
+      reason: "Uso em sessão",
+    });
+    expect(exit.new_quantity).toBe(0);
+    expect(exit.item.low_stock).toBe(true);
+  });
+
+  it("bloqueia baixa maior que o saldo", async () => {
+    const db = makeEstoqueDb();
+    await expect(
+      performRegisterInventoryExit(db, { item_name: "Fita Crepe Adesiva", quantity: 11 })
+    ).rejects.toThrow(/maior que o estoque/);
+  });
+});

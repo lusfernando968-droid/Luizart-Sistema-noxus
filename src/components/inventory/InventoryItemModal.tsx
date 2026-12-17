@@ -148,28 +148,24 @@ export function InventoryItemModal({
       };
 
       if (editingItem) {
+        const { quantity: _quantity, ...cadastro } = payload;
         const { error } = await supabase
           .from("inventory_items")
-          .update(payload)
+          .update(cadastro)
           .eq("id", editingItem.id);
         if (error) throw error;
 
         if (quantity !== Number(editingItem.quantity)) {
-          await supabase.from("inventory_movements").insert([
+          const { error: ajusteError } = await supabase.rpc(
+            "inventory_register_movement",
             {
-              item_id: editingItem.id,
-              item_name: trimmedName,
-              movement_type: "ajuste",
-              quantity,
-              previous_quantity: Number(editingItem.quantity),
-              new_quantity: quantity,
-              unit_cost: payload.unit_cost,
-              total_cost: 0,
-              batch_number: payload.batch_number,
-              expiration_date: payload.expiration_date,
-              reason: "Ajuste direto no cadastro",
-            },
-          ]);
+              p_item_id: editingItem.id,
+              p_movement_type: "ajuste",
+              p_quantity: quantity,
+              p_reason: "Ajuste direto no cadastro",
+            }
+          );
+          if (ajusteError) throw ajusteError;
         }
 
         toast.success("Material atualizado.");
@@ -195,11 +191,23 @@ export function InventoryItemModal({
           createdFinancialId = finData?.id ?? null;
         }
 
-        const { data: itemData, error } = await supabase
-          .from("inventory_items")
-          .insert([payload])
-          .select("id")
-          .single();
+        // Cadastro + entrada inicial numa transação só (RPC).
+        const { error } = await supabase.rpc("inventory_create_item", {
+          p_name: payload.name,
+          p_category: payload.category,
+          p_unit: payload.unit,
+          p_quantity: payload.quantity,
+          p_min_quantity: payload.min_quantity,
+          p_unit_cost: payload.unit_cost,
+          p_supplier: payload.supplier,
+          p_notes: payload.notes,
+          p_batch_number: payload.batch_number,
+          p_expiration_date: payload.expiration_date,
+          p_is_sellable: payload.is_sellable,
+          p_sale_price: payload.sale_price,
+          p_reason: "Saldo inicial",
+          p_financial_transaction_id: createdFinancialId,
+        });
 
         if (error) {
           if (createdFinancialId) {
@@ -209,28 +217,6 @@ export function InventoryItemModal({
               .eq("id", createdFinancialId);
           }
           throw error;
-        }
-
-        if (quantity > 0 && itemData?.id) {
-          await supabase.from("inventory_movements").insert([
-            {
-              item_id: itemData.id,
-              item_name: trimmedName,
-              movement_type: "entrada",
-              quantity,
-              previous_quantity: 0,
-              new_quantity: quantity,
-              unit_cost: payload.unit_cost,
-              total_cost:
-                launchFinancial && expenseValue > 0
-                  ? expenseValue
-                  : Number((quantity * payload.unit_cost).toFixed(2)),
-              batch_number: payload.batch_number,
-              expiration_date: payload.expiration_date,
-              reason: "Saldo inicial",
-              financial_transaction_id: createdFinancialId,
-            },
-          ]);
         }
 
         toast.success("Material cadastrado.");

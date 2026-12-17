@@ -136,76 +136,36 @@ export function InventoryMovementModal({
         createdFinancialId = finData?.id ?? null;
       }
 
-      const itemUpdate: {
-        quantity: number;
-        updated_at: string;
-        unit_cost?: number;
-        batch_number?: string;
-        expiration_date?: string | null;
-      } = {
-        quantity: previewNewQty,
-        updated_at: new Date().toISOString(),
-      };
+      // Saldo + histórico numa transação só (RPC), com trava na linha:
+      // saída maior que o estoque é bloqueada no banco também.
+      const { error: movError } = await supabase.rpc(
+        "inventory_register_movement",
+        {
+          p_item_id: item.id,
+          p_movement_type: movementType,
+          p_quantity: parsedQty,
+          p_reason: reason.trim(),
+          p_unit_cost: movementType === "entrada" ? unitCost : null,
+          p_batch_number: movementType === "entrada" ? batchNumber.trim() : null,
+          p_expiration_date:
+            movementType === "entrada" ? expirationDate || null : null,
+          p_financial_transaction_id: createdFinancialId,
+          p_total_cost:
+            movementType === "entrada" && launchFinancial && expenseValue > 0
+              ? expenseValue
+              : null,
+        }
+      );
 
-      if (movementType === "entrada") {
-        itemUpdate.unit_cost = unitCost;
-        itemUpdate.batch_number = batchNumber.trim();
-        itemUpdate.expiration_date = expirationDate || null;
-      }
-
-      const { error: updateError } = await supabase
-        .from("inventory_items")
-        .update(itemUpdate)
-        .eq("id", item.id);
-
-      if (updateError) {
+      if (movError) {
         if (createdFinancialId) {
           await supabase
             .from("financial_transactions")
             .delete()
             .eq("id", createdFinancialId);
         }
-        throw updateError;
+        throw movError;
       }
-
-      const computedTotalCost =
-        movementType === "entrada"
-          ? launchFinancial && expenseValue > 0
-            ? expenseValue
-            : Number((parsedQty * unitCost).toFixed(2))
-          : movementType === "saida"
-            ? Number((parsedQty * (Number(item.unit_cost) || 0)).toFixed(2))
-            : 0;
-
-      const { error: movError } = await supabase
-        .from("inventory_movements")
-        .insert([
-          {
-            item_id: item.id,
-            item_name: item.name,
-            movement_type: movementType,
-            quantity: parsedQty,
-            previous_quantity: currentQty,
-            new_quantity: previewNewQty,
-            unit_cost:
-              movementType === "entrada"
-                ? unitCost
-                : Number(item.unit_cost) || 0,
-            total_cost: computedTotalCost,
-            batch_number:
-              movementType === "entrada"
-                ? batchNumber.trim()
-                : item.batch_number || "",
-            expiration_date:
-              movementType === "entrada"
-                ? expirationDate || null
-                : item.expiration_date || null,
-            reason: reason.trim(),
-            financial_transaction_id: createdFinancialId,
-          },
-        ]);
-
-      if (movError) throw movError;
 
       toast.success("Movimentação registrada.");
       onOpenChange(false);

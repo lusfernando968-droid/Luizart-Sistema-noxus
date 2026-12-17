@@ -26,6 +26,20 @@ import {
   type RegisterRevenueInput,
 } from "./financas.ts";
 import {
+  INVENTORY_CATEGORIES,
+  INVENTORY_UNITS,
+  performCreateInventoryItem,
+  performListInventoryItems,
+  performRegisterInventoryEntry,
+  performRegisterInventoryExit,
+  performUpdateInventoryItem,
+  type CreateInventoryItemInput,
+  type EstoqueDatabaseAdapter,
+  type InventoryMovementInput,
+  type ListInventoryInput,
+  type UpdateInventoryItemInput,
+} from "./estoque.ts";
+import {
   buildClientsSummary,
   buildCoursesAndMentorshipSummary,
   buildDailyBriefing,
@@ -58,10 +72,30 @@ export const WRITE_TOOLS = new Set([
 
 export const FINANCE_WRITE_TOOLS = new Set(["add_transaction", "register_revenue"]);
 
+export const INVENTORY_WRITE_TOOLS = new Set([
+  "create_inventory_item",
+  "register_inventory_entry",
+  "register_inventory_exit",
+  "update_inventory_item",
+]);
+
 function requiredScopeForTool(toolName: string): string | null {
   if (FINANCE_WRITE_TOOLS.has(toolName)) return "write:financas";
+  if (INVENTORY_WRITE_TOOLS.has(toolName)) return "write:estoque";
   if (WRITE_TOOLS.has(toolName)) return "write:agenda_checkout";
   return null;
+}
+
+function hasRequiredScope(toolName: string, scopes: string[]): boolean {
+  const required = requiredScopeForTool(toolName);
+  if (!required) return true;
+  if (scopes.includes(required)) return true;
+  // Compatibilidade: a chave atual do assistente tem write:agenda_checkout;
+  // write:estoque é o escopo dedicado e pode ser adicionado na tela de tokens.
+  if (required === "write:estoque" && scopes.includes("write:agenda_checkout")) {
+    return true;
+  }
+  return false;
 }
 
 export const MCP_TOOLS: McpToolDefinition[] = [
@@ -523,6 +557,106 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: "get_inventory_items",
+    description:
+      "Lista os itens do estoque com saldo atual, unidade, estoque mínimo, custo, valor em estoque e alerta de estoque baixo. Use antes de dar entrada ou baixa para obter o item_id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        search: { type: "string", description: "Busca por parte do nome do material." },
+        category: {
+          type: "string",
+          enum: [...INVENTORY_CATEGORIES],
+          description: "Filtrar por categoria.",
+        },
+        low_stock_only: {
+          type: "boolean",
+          description: "Se true, retorna só itens no mínimo ou abaixo dele.",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "create_inventory_item",
+    description:
+      "Cadastra um material novo no estoque (nome, categoria, unidade, quantidade inicial, estoque mínimo e custo). A quantidade inicial já entra como movimentação de entrada no histórico. Se o item já existir, use register_inventory_entry.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Nome do material (obrigatório)." },
+        category: { type: "string", enum: [...INVENTORY_CATEGORIES], description: "Categoria (padrão: Equipamentos & Outros)." },
+        unit: { type: "string", enum: [...INVENTORY_UNITS], description: "Unidade: un, cx, pct, ml, frasco, par ou rolo (padrão: un)." },
+        quantity: { type: "number", description: "Quantidade inicial em estoque (padrão: 0)." },
+        min_quantity: { type: "number", description: "Estoque mínimo para alerta de reposição (padrão: 0)." },
+        unit_cost: { type: "number", description: "Custo unitário em R$ (padrão: 0)." },
+        supplier: { type: "string", description: "Fornecedor (opcional)." },
+        notes: { type: "string", description: "Observações (opcional)." },
+        reason: { type: "string", description: "Motivo da entrada inicial (padrão: Saldo inicial)." },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "register_inventory_entry",
+    description:
+      "Registra entrada (compra/reposição) de um item que já existe no estoque, atualizando o saldo e o histórico de movimentações. Informe item_id (preferencial) ou item_name exato.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        item_id: { type: "string", description: "UUID do item retornado por get_inventory_items." },
+        item_name: { type: "string", description: "Nome do material (alternativa ao item_id)." },
+        quantity: { type: "number", description: "Quantidade que entrou, maior que zero (obrigatório)." },
+        unit_cost: { type: "number", description: "Novo custo unitário em R$ (opcional)." },
+        reason: { type: "string", description: "Motivo/origem da entrada, ex.: compra na Questa (opcional)." },
+      },
+      required: ["quantity"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "register_inventory_exit",
+    description:
+      "Dá baixa (saída/uso) em um item do estoque, atualizando o saldo e o histórico. Bloqueia saída maior que o saldo atual. Informe item_id (preferencial) ou item_name exato, quantidade e motivo.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        item_id: { type: "string", description: "UUID do item retornado por get_inventory_items." },
+        item_name: { type: "string", description: "Nome do material (alternativa ao item_id)." },
+        quantity: { type: "number", description: "Quantidade que saiu, maior que zero (obrigatório)." },
+        reason: { type: "string", description: "Motivo da baixa, ex.: uso em sessão (opcional)." },
+      },
+      required: ["quantity"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "update_inventory_item",
+    description:
+      "Edita o cadastro de um item do estoque (nome, categoria, unidade, estoque mínimo, custo, fornecedor, observações). Não altera o saldo: para entrada use register_inventory_entry e para baixa register_inventory_exit.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        item_id: { type: "string", description: "UUID do item retornado por get_inventory_items." },
+        item_name: { type: "string", description: "Nome atual do material (alternativa ao item_id)." },
+        name: { type: "string", description: "Novo nome." },
+        category: { type: "string", enum: [...INVENTORY_CATEGORIES], description: "Nova categoria." },
+        unit: { type: "string", enum: [...INVENTORY_UNITS], description: "Nova unidade." },
+        min_quantity: { type: "number", description: "Novo estoque mínimo." },
+        unit_cost: { type: "number", description: "Novo custo unitário em R$." },
+        supplier: { type: "string", description: "Fornecedor." },
+        notes: { type: "string", description: "Observações." },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: "get_courses_and_mentorship_summary",
     description:
       "Retorna resumo de cursos, turmas futuras, alunos, produção de conteúdo, mentorados ativos, tarefas pendentes e próximas reuniões (apenas primeiro nome).",
@@ -576,6 +710,7 @@ export interface McpExecutionContext {
   loadCheckoutPreview: (date?: string) => Promise<ReturnType<typeof buildAppointmentCheckoutPreview>>;
   checkoutDb: CheckoutDatabaseAdapter;
   financasDb: FinancasDatabaseAdapter;
+  estoqueDb: EstoqueDatabaseAdapter;
 }
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
@@ -652,6 +787,16 @@ async function executeTool(
       return buildClientsSummary(await ctx.loadDataset(), { date: dateArg });
     case "get_inventory_alerts":
       return buildInventoryAlerts(await ctx.loadDataset(), { date: dateArg });
+    case "get_inventory_items":
+      return performListInventoryItems(ctx.estoqueDb, args as unknown as ListInventoryInput);
+    case "create_inventory_item":
+      return performCreateInventoryItem(ctx.estoqueDb, args as unknown as CreateInventoryItemInput);
+    case "register_inventory_entry":
+      return performRegisterInventoryEntry(ctx.estoqueDb, args as unknown as InventoryMovementInput);
+    case "register_inventory_exit":
+      return performRegisterInventoryExit(ctx.estoqueDb, args as unknown as InventoryMovementInput);
+    case "update_inventory_item":
+      return performUpdateInventoryItem(ctx.estoqueDb, args as unknown as UpdateInventoryItemInput);
     case "get_courses_and_mentorship_summary":
       return buildCoursesAndMentorshipSummary(await ctx.loadDataset(), { date: dateArg });
     case "get_strategy_summary":
@@ -697,6 +842,12 @@ export async function handleMcpJsonRpc(
             listClientsWithFixedValue: async () => [],
             updateInventoryQuantity: async () => {},
             insertInventoryMovement: async () => {},
+          },
+          estoqueDb: {
+            listInventoryItems: async () => [],
+            createInventoryItem: async () => ({}),
+            registerInventoryMovement: async () => ({}),
+            updateInventoryItem: async () => ({}),
           },
           financasDb: {
             getFinanceWallets: async () => [],
@@ -759,7 +910,7 @@ export async function handleMcpJsonRpc(
           },
           serverInfo: {
             name: "noxus-luizart-reports",
-            version: "1.4.0",
+            version: "1.5.0",
           },
           instructions:
             "Conector do estúdio Noxus Luizart. Use get_daily_briefing para relatórios e get_appointment_checkout_preview antes de update_appointment_status ou checkout_appointment. Apresente apenas o primeiro nome dos clientes conforme retornado pela API.",
@@ -821,7 +972,7 @@ export async function handleMcpJsonRpc(
     }
 
     const requiredScope = requiredScopeForTool(toolName);
-    if (requiredScope && !ctx.scopes.includes(requiredScope)) {
+    if (requiredScope && !hasRequiredScope(toolName, ctx.scopes)) {
       return {
         status: 200,
         action: `mcp:tools/call:forbidden:${toolName}`,
