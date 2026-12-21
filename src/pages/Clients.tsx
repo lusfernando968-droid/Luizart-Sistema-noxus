@@ -22,6 +22,7 @@ import { CurrencyInput } from "@/components/ui/currency-input";
 import { toast } from "sonner";
 import { JourneyPlaybookModal } from "@/components/crm/JourneyPlaybookModal";
 import { JourneyDetailsModal } from "@/components/crm/JourneyDetailsModal";
+import { ClientCreditCard } from "@/components/crm/ClientCreditCard";
 import PlaybookAccordion from "@/components/PlaybookAccordion";
 import { AgendaIntelligence } from "@/components/agenda/AgendaIntelligence";
 import { AgendaReschedule } from "@/components/agenda/AgendaReschedule";
@@ -1480,6 +1481,13 @@ const Clients = () => {
                     </div>
                   </div>
 
+                  {/* Card de Crédito do Cliente (pagamento antecipado) */}
+                  <ClientCreditCard
+                    key={selectedClient.id}
+                    clientId={selectedClient.id}
+                    clientName={selectedClient.name}
+                  />
+
                   {/* Card de Permuta (Troca de Serviços) */}
                   <div className="bg-card rounded-xl border shadow-sm p-4 sm:p-6 text-foreground space-y-4">
                     <div className="flex items-center justify-between gap-2">
@@ -1931,7 +1939,7 @@ const Clients = () => {
                         {clientSessions.map((session) => {
                           const depositVal = Number(session.deposit || 0);
                           const totalVal = Number(session.value || 0);
-                          const restanteVal = Math.max(0, totalVal - depositVal);
+                          const restanteVal = Math.max(0, totalVal - depositVal - Number(session.credit_applied || 0));
                           const depositLink = session.deposit_link || session.deposit_drive_link;
                           const sessionLink = session.drive_link || session.final_drive_link;
                           const isMentoria =

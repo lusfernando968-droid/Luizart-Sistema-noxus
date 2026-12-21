@@ -43,6 +43,11 @@ import {
 } from "@/lib/checkoutProducts";
 import { supabase, supabasePublic } from "@/lib/supabase";
 import {
+  fetchClientCreditBalance,
+  formatBRL,
+  redeemClientCredit,
+} from "@/lib/clientCredits";
+import {
   AreaChart,
   Area,
   BarChart,
@@ -108,6 +113,8 @@ const Index = () => {
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [selectedCheckout, setSelectedCheckout] = useState<any>(null);
   const [checkoutSaving, setCheckoutSaving] = useState(false);
+  const [checkoutCreditBalance, setCheckoutCreditBalance] = useState(0);
+  const [checkoutCreditUse, setCheckoutCreditUse] = useState(0);
   const [checkoutProductQty, setCheckoutProductQty] = useState<Record<string, number>>({});
   const [checkoutSelectedProducts, setCheckoutSelectedProducts] = useState<CheckoutProductSelection[]>([]);
   const [reallocateModalOpen, setReallocateModalOpen] = useState(false);
@@ -144,7 +151,15 @@ const Index = () => {
       
       const revenue = monthlyFins.filter(f => f.type === 'entrada').reduce((acc, curr) => acc + Number(curr.value || 0), 0);
       const expense = monthlyFins.filter(f => f.type === 'saida').reduce((acc, curr) => acc + Number(curr.value || 0), 0);
-      const pending = pendingAppts.reduce((acc, curr) => acc + Number(curr.value || 0), 0);
+      const pending = pendingAppts.reduce(
+        (acc, curr) =>
+          acc +
+          Math.max(
+            0,
+            Number(curr.value || 0) - Number(curr.deposit || 0) - Number(curr.credit_applied || 0)
+          ),
+        0
+      );
 
       let totalMinutes = 0;
       let countWithTime = 0;
@@ -200,6 +215,7 @@ const Index = () => {
         status: a.status,
         value: a.value,
         deposit: a.deposit || 0,
+        credit_applied: Number(a.credit_applied || 0),
         type: a.type || "Tatuagem",
         is_barter: Boolean(a.client?.is_barter),
         barter_description: a.client?.barter_description || "",
@@ -347,9 +363,25 @@ const Index = () => {
     setSelectedCheckout(appt);
     setCheckoutProductQty({});
     setCheckoutSelectedProducts([]);
+    const remaining = Math.max(
+      0,
+      Number(appt.value || 0) - Number(appt.deposit || 0) - Number(appt.credit_applied || 0)
+    );
+    setCheckoutCreditBalance(0);
+    setCheckoutCreditUse(0);
+    if (appt.client_id) {
+      fetchClientCreditBalance(appt.client_id)
+        .then((bal) => {
+          const use = Math.min(bal, remaining);
+          setCheckoutCreditBalance(bal);
+          setCheckoutCreditUse(use);
+          setCheckoutData((prev) => ({ ...prev, value: Math.max(0, remaining - use) }));
+        })
+        .catch(() => { setCheckoutCreditBalance(0); setCheckoutCreditUse(0); });
+    }
     setCheckoutData({
       status: appt.is_barter ? 'Permuta' : 'Recebido',
-      value: Math.max(0, Number(appt.value || 0) - Number(appt.deposit || 0)),
+      value: remaining,
       paymentMethod: 'Pix',
       driveLink: '',
       barterDescription: appt.barter_description || '',
@@ -430,8 +462,19 @@ const Index = () => {
         .eq('id', selectedCheckout.id);
       if (apptError) throw apptError;
 
-      // 2. Insert into financial if Recebido
-      if (checkoutData.status === 'Recebido' && (Number(checkoutData.value) > 0 || productsToProcess.length === 0)) {
+      // 2a. Baixa no crédito do cliente: consome o saldo, sem nova
+      // entrada no caixa (já entrou na criação do crédito).
+      if (checkoutData.status === 'Recebido' && checkoutCreditUse > 0 && selectedCheckout.client_id) {
+        await redeemClientCredit({
+          clientId: selectedCheckout.client_id,
+          amount: checkoutCreditUse,
+          appointmentId: selectedCheckout.id,
+          note: "Baixa no checkout da sessão",
+        });
+      }
+
+      // 2. Insert into financial if Recebido (só o pago agora)
+      if (checkoutData.status === 'Recebido' && (Number(checkoutData.value) > 0 || (productsToProcess.length === 0 && checkoutCreditUse <= 0))) {
         const isMentoriaCheckout =
           String(selectedCheckout.name || "").toLowerCase().includes("mentoria") ||
           String(selectedCheckout.style || "").toLowerCase().includes("mentoria");
@@ -1062,8 +1105,36 @@ const Index = () => {
 
             {checkoutData.status === 'Recebido' && (
               <>
+                {checkoutCreditBalance > 0 && (
+                  <div className="space-y-2 p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5">
+                    <Label>
+                      Usar crédito do cliente (saldo: {formatBRL(checkoutCreditBalance)})
+                    </Label>
+                    <CurrencyInput
+                      value={checkoutCreditUse}
+                      onChange={(val) => {
+                        const remainingTotal = Math.max(
+                          0,
+                          Number(selectedCheckout?.value || 0) -
+                            Number(selectedCheckout?.deposit || 0) -
+                            Number(selectedCheckout?.credit_applied || 0)
+                        );
+                        const use = Math.max(0, Math.min(val, checkoutCreditBalance, remainingTotal));
+                        setCheckoutCreditUse(use);
+                        setCheckoutData((prev) => ({
+                          ...prev,
+                          value: Math.max(0, remainingTotal - use),
+                        }));
+                      }}
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      A baixa consome o saldo do crédito e não gera nova entrada no caixa — o
+                      dinheiro já entrou quando o crédito foi criado.
+                    </p>
+                  </div>
+                )}
                 <div className="space-y-2">
-                  <Label>Valor Recebido</Label>
+                  <Label>Valor Recebido Agora</Label>
                   <CurrencyInput
                     value={checkoutData.value}
                     onChange={(val) => setCheckoutData(prev => ({ ...prev, value: val }))}

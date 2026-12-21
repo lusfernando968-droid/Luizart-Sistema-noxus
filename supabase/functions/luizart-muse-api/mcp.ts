@@ -3,6 +3,7 @@ import {
   CLIENT_CANCELLATION_REASONS,
   performCheckoutAppointment,
   performCreateAppointment,
+  performGetClientsCredit,
   performGetClientsPricing,
   performSetClientFixedValue,
   performUpdateAppointmentStatus,
@@ -541,6 +542,22 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: "get_clients_credit",
+    description:
+      "Saldo de crédito antecipado por cliente (apenas primeiro nome e saldo): valor que o cliente já pagou e ainda pode abater em sessões futuras, com o total geral. Sem dados pessoais.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
     name: "get_inventory_alerts",
     description:
       "Retorna alertas de estoque baixo, itens vencidos ou vencendo nos próximos 30 dias e valor total em estoque.",
@@ -762,6 +779,8 @@ async function executeTool(
       );
     case "get_clients_pricing":
       return performGetClientsPricing(ctx.checkoutDb);
+    case "get_clients_credit":
+      return performGetClientsCredit(ctx.checkoutDb);
     case "checkout_appointment":
       return performCheckoutAppointment(
         ctx.checkoutDb,
@@ -840,6 +859,7 @@ export async function handleMcpJsonRpc(
             updateClientBarter: async () => {},
             updateClientFixedValue: async () => {},
             listClientsWithFixedValue: async () => [],
+            listAvailableClientCredits: async () => [],
             updateInventoryQuantity: async () => {},
             insertInventoryMovement: async () => {},
           },
@@ -910,7 +930,7 @@ export async function handleMcpJsonRpc(
           },
           serverInfo: {
             name: "noxus-luizart-reports",
-            version: "1.5.0",
+            version: "1.6.0",
           },
           instructions:
             "Conector do estúdio Noxus Luizart. Use get_daily_briefing para relatórios e get_appointment_checkout_preview antes de update_appointment_status ou checkout_appointment. Apresente apenas o primeiro nome dos clientes conforme retornado pela API.",

@@ -20,6 +20,7 @@ const CATEGORY_COLORS: Record<FinancialCategory, string> = {
   mentoria: "hsl(217 60% 38%)",
   aula: "hsl(213 94% 68%)",
   produto: "hsl(220 14% 52%)",
+  credito: "hsl(160 60% 40%)",
   outros: "hsl(214 25% 78%)",
 };
 
@@ -72,6 +73,7 @@ export function FinancialRegistry({ transactions }: any) {
       mentoria: { value: 0, count: 0 },
       aula: { value: 0, count: 0 },
       produto: { value: 0, count: 0 },
+      credito: { value: 0, count: 0 },
       outros: { value: 0, count: 0 },
     };
 

@@ -4,6 +4,7 @@ export type FinancialCategory =
   | "mentoria"
   | "aula"
   | "produto"
+  | "credito"
   | "outros";
 
 export interface CategoryMeta {
@@ -17,6 +18,7 @@ export const PRIMARY_FINANCIAL_CATEGORIES: CategoryMeta[] = [
   { key: "mentoria", label: "Mentoria" },
   { key: "aula", label: "Aula" },
   { key: "produto", label: "Produto" },
+  { key: "credito", label: "Crédito Antecipado" },
 ];
 
 export const ALL_FINANCIAL_CATEGORIES: CategoryMeta[] = [
@@ -30,6 +32,7 @@ const VALID_KEYS = new Set<FinancialCategory>([
   "mentoria",
   "aula",
   "produto",
+  "credito",
   "outros",
 ]);
 
@@ -50,6 +53,7 @@ export function resolveFinancialCategory(
 
   const desc = normalizeText(transaction.description || "");
 
+  if (/credito antecipado/.test(desc)) return "credito";
   if (/\bsinal\b|sinal de/.test(desc)) return "sinal";
   if (/mentoria|mentorado/.test(desc)) return "mentoria";
   if (/\baula\b|\baulas\b|\bcurso\b|\bworkshop\b/.test(desc)) return "aula";

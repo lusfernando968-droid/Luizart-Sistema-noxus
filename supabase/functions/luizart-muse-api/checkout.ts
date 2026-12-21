@@ -50,6 +50,7 @@ export const STUDIO_CANCELLATION_REASONS = [
 
 export interface CheckoutAppointmentDetails extends AppointmentRow {
   deposit?: number | null;
+  credit_applied?: number | null;
   additional_products?: unknown;
   drive_link?: string | null;
 }
@@ -103,6 +104,9 @@ export interface CheckoutDatabaseAdapter {
   updateClientBarter(clientId: string, fields: Record<string, unknown>): Promise<void>;
   updateClientFixedValue(clientId: string, value: number | null): Promise<void>;
   listClientsWithFixedValue(): Promise<CheckoutClientDetails[]>;
+  listAvailableClientCredits(): Promise<
+    Array<{ client_id: string; remaining_amount: number; client_name: string }>
+  >;
   updateInventoryQuantity(itemId: string, quantity: number, updatedAt: string): Promise<void>;
   insertInventoryMovement(fields: Record<string, unknown>): Promise<void>;
 }
@@ -118,7 +122,7 @@ export function isFinalSessionTransaction(tx: {
 }): boolean {
   if (tx.type && tx.type !== "entrada") return false;
   const cat = (tx.category || "").trim().toLowerCase();
-  if (cat === "sinal" || cat === "produto") return false;
+  if (cat === "sinal" || cat === "produto" || cat === "credito") return false;
   if (cat === "tatuagem" || cat === "mentoria") return true;
 
   const desc = (tx.description || "")
@@ -241,6 +245,7 @@ export interface PreviewSessionItem {
   status: string;
   total_value: number;
   deposit: number;
+  credit_applied: number;
   remaining_value: number;
   is_barter: boolean;
   barter_description: string;
@@ -273,6 +278,7 @@ export function buildAppointmentCheckoutPreview(params: {
     const client = appt.client_id ? clientMap.get(appt.client_id) : undefined;
     const totalVal = Number(appt.value || 0);
     const depositVal = Number(appt.deposit || 0);
+    const creditAppliedVal = Number(appt.credit_applied || 0);
     return {
       appointment_id: appt.id,
       first_name: (appt.client_id && safeNameMap.get(appt.client_id)) || "Cliente",
@@ -283,7 +289,11 @@ export function buildAppointmentCheckoutPreview(params: {
       status: sanitizeFreeText(appt.status, 30) || "Agendado",
       total_value: totalVal,
       deposit: depositVal,
-      remaining_value: Math.max(0, Number((totalVal - depositVal).toFixed(2))),
+      credit_applied: creditAppliedVal,
+      remaining_value: Math.max(
+        0,
+        Number((totalVal - depositVal - creditAppliedVal).toFixed(2))
+      ),
       is_barter: Boolean(client?.is_barter),
       barter_description: sanitizeFreeText(client?.barter_description, 60),
       barter_balance: Number(client?.barter_balance || 0),
@@ -862,6 +872,47 @@ export async function performGetClientsPricing(db: CheckoutDatabaseAdapter) {
   };
 }
 
+/**
+ * Saldo de crédito antecipado por cliente (apenas primeiro nome):
+ * valor que o cliente já pagou e ainda pode abater em sessões futuras.
+ */
+export async function performGetClientsCredit(db: CheckoutDatabaseAdapter) {
+  const rows = await db.listAvailableClientCredits();
+  const byClient = new Map<string, { name: string; balance: number }>();
+  for (const row of rows) {
+    const current = byClient.get(row.client_id) || {
+      name: row.client_name,
+      balance: 0,
+    };
+    current.balance += Number(row.remaining_amount || 0);
+    byClient.set(row.client_id, current);
+  }
+  const namedInputs = [...byClient.entries()].map(([id, v]) => ({
+    id,
+    name: v.name,
+  })) as CheckoutClientDetails[];
+  const safeNameMap = buildSafeClientNameMap(namedInputs);
+  const items = [...byClient.entries()]
+    .map(([id, v]) => ({
+      first_name: safeNameMap.get(id) || "Cliente",
+      credit_balance: Number(v.balance.toFixed(2)),
+    }))
+    .filter((i) => i.credit_balance > 0)
+    .sort(
+      (a, b) =>
+        b.credit_balance - a.credit_balance ||
+        a.first_name.localeCompare(b.first_name, "pt-BR")
+    );
+  return {
+    ok: true,
+    total_clients_with_credit: items.length,
+    total_credit_balance: Number(
+      items.reduce((acc, i) => acc + i.credit_balance, 0).toFixed(2)
+    ),
+    clients: items,
+  };
+}
+
 export interface CheckoutAppointmentInput {
   appointment_id: string;
   checkout_status: CheckoutStatus;
@@ -1040,7 +1091,9 @@ export async function performCheckoutAppointment(
 
   const defaultRemaining = Math.max(
     0,
-    Number(appt.value || 0) - Number(appt.deposit || 0)
+    Number(appt.value || 0) -
+      Number(appt.deposit || 0) -
+      Number(appt.credit_applied || 0)
   );
   const sessionValue =
     input.checkout_status === "Recebido" || input.checkout_status === "Permuta"

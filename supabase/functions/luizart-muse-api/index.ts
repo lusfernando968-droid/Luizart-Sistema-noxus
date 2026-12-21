@@ -124,7 +124,7 @@ function createCheckoutAdapter(supabaseAdmin: SupabaseSchemaClient): CheckoutDat
       const { data, error } = await supabaseAdmin
         .from("appointments")
         .select(
-          "id, date, start_time, end_time, status, type, value, deposit, additional_products, drive_link, cancelled_by, cancellation_reason, cancellation_notes, cancelled_at, client_id"
+          "id, date, start_time, end_time, status, type, value, deposit, credit_applied, additional_products, drive_link, cancelled_by, cancellation_reason, cancellation_notes, cancelled_at, client_id"
         )
         .eq("id", id)
         .maybeSingle();
@@ -267,6 +267,25 @@ function createCheckoutAdapter(supabaseAdmin: SupabaseSchemaClient): CheckoutDat
         .order("fixed_session_value", { ascending: true });
       if (error) throw new Error(error.message);
       return (data as CheckoutClientDetails[]) || [];
+    },
+
+    async listAvailableClientCredits() {
+      const { data, error } = await supabaseAdmin
+        .from("client_credits")
+        .select("client_id, remaining_amount, status, client:clientes(name)")
+        .in("status", ["disponivel", "parcial"]);
+      if (error) throw new Error(error.message);
+      const rows =
+        (data as Array<{
+          client_id: string;
+          remaining_amount: number;
+          client?: { name?: string } | null;
+        }>) || [];
+      return rows.map((r) => ({
+        client_id: r.client_id,
+        remaining_amount: Number(r.remaining_amount || 0),
+        client_name: r.client?.name || "Cliente",
+      }));
     },
 
     async updateInventoryQuantity(itemId: string, quantity: number, updatedAt: string) {

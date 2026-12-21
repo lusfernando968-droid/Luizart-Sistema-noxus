@@ -332,6 +332,9 @@ function createInMemoryCheckoutAdapter() {
         (c) => c.fixed_session_value !== null && c.fixed_session_value !== undefined
       );
     },
+    async listAvailableClientCredits() {
+      return [];
+    },
     async updateInventoryQuantity(itemId, quantity) {
       const target = inventory.find((i) => i.id === itemId);
       if (target) target.quantity = quantity;

@@ -55,6 +55,11 @@ import { WaitlistReallocateModal, FreedSlotInfo } from "@/components/crm/Waitlis
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { supabase, supabasePublic } from "@/lib/supabase";
+import {
+  fetchClientCreditBalance,
+  formatBRL,
+  redeemClientCredit,
+} from "@/lib/clientCredits";
 
 const DAYS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
@@ -70,6 +75,7 @@ interface Appointment {
   deposit: number;
   deposit_date?: string;
   deposit_link?: string;
+  credit_applied?: number;
   status: string;
   type?: string;
   notes?: string;
@@ -115,6 +121,9 @@ const Agenda = () => {
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [selectedCheckout, setSelectedCheckout] = useState<Appointment | null>(null);
   const [checkoutSaving, setCheckoutSaving] = useState(false);
+  const [checkoutCreditBalance, setCheckoutCreditBalance] = useState(0);
+  const [checkoutCreditUse, setCheckoutCreditUse] = useState(0);
+  const [formCreditBalance, setFormCreditBalance] = useState(0);
   const [checkoutProductQty, setCheckoutProductQty] = useState<Record<string, number>>({});
   const [checkoutSelectedProducts, setCheckoutSelectedProducts] = useState<CheckoutProductSelection[]>([]);
   const [reallocateModalOpen, setReallocateModalOpen] = useState(false);
@@ -153,6 +162,7 @@ const Agenda = () => {
     deposit: 0,
     deposit_date: new Date().toISOString().split("T")[0],
     deposit_link: "",
+    creditToApply: 0,
     cancelledBy: "" as CancelledBy | "",
     cancellationReason: "",
     cancellationNotes: "",
@@ -188,6 +198,9 @@ const Agenda = () => {
 
   useEffect(() => {
     if (formData.client_id) {
+      fetchClientCreditBalance(formData.client_id)
+        .then(setFormCreditBalance)
+        .catch(() => setFormCreditBalance(0));
       const fetchClientJourneys = async () => {
         setLoadingJourneys(true);
         const { data } = await supabase.from('journeys').select('*').eq('client_id', formData.client_id).order('created_at', { ascending: false });
@@ -203,6 +216,7 @@ const Agenda = () => {
       };
       fetchClientJourneys();
     } else {
+      setFormCreditBalance(0);
       setClientJourneys([]);
       setFormData(prev => ({ ...prev, journey_id: "" }));
     }
@@ -236,6 +250,7 @@ const Agenda = () => {
         cancellation_reason: a.cancellation_reason || null,
         cancellation_notes: a.cancellation_notes || null,
         cancelled_at: a.cancelled_at || null,
+        credit_applied: Number(a.credit_applied || 0),
         additional_products: Array.isArray(a.additional_products) ? a.additional_products : []
       }));
 
@@ -790,6 +805,21 @@ const Agenda = () => {
         }
       }
 
+      // Crédito do cliente aplicado neste agendamento: baixa no saldo,
+      // sem nova entrada no caixa (já entrou na criação do crédito).
+      if (savedApptId && Number(formData.creditToApply || 0) > 0 && finalStatus !== "Oferecido") {
+        try {
+          await redeemClientCredit({
+            clientId: formData.client_id,
+            amount: Number(formData.creditToApply),
+            appointmentId: savedApptId,
+            note: "Crédito aplicado no agendamento",
+          });
+        } catch (e: any) {
+          toast.error(e?.message || "Agendamento salvo, mas não consegui aplicar o crédito.");
+        }
+      }
+
       await fetchAppointments();
       setModalOpen(false);
       toast.success(
@@ -841,9 +871,19 @@ const Agenda = () => {
             startTime: formData.startTime,
             endTime: formData.endTime
           } as any);
+          const creditAppliedForm = Number(editingAppointment?.credit_applied || 0) + Number(formData.creditToApply || 0);
+          const remainingForm = Math.max(0, (formData.value || 0) - (formData.deposit || 0) - creditAppliedForm);
+          fetchClientCreditBalance(formData.client_id)
+            .then((bal) => {
+              const use = Math.min(bal, remainingForm);
+              setCheckoutCreditBalance(bal);
+              setCheckoutCreditUse(use);
+              setCheckoutData((prev) => ({ ...prev, value: Math.max(0, remainingForm - use) }));
+            })
+            .catch(() => { setCheckoutCreditBalance(0); setCheckoutCreditUse(0); });
           setCheckoutData({
             status: clientObj?.is_barter ? 'Permuta' : 'Recebido',
-            value: Math.max(0, (formData.value || 0) - (formData.deposit || 0)),
+            value: remainingForm,
             paymentMethod: 'Pix',
             driveLink: '',
             barterDescription: clientObj?.barter_description || ''
@@ -921,9 +961,22 @@ const Agenda = () => {
     setSelectedCheckout(appt);
     setCheckoutProductQty({});
     setCheckoutSelectedProducts([]);
+    const remaining = Math.max(0, (appt.value || 0) - (appt.deposit || 0) - Number(appt.credit_applied || 0));
+    setCheckoutCreditBalance(0);
+    setCheckoutCreditUse(0);
+    if (appt.client_id) {
+      fetchClientCreditBalance(appt.client_id)
+        .then((bal) => {
+          const use = Math.min(bal, remaining);
+          setCheckoutCreditBalance(bal);
+          setCheckoutCreditUse(use);
+          setCheckoutData((prev) => ({ ...prev, value: Math.max(0, remaining - use) }));
+        })
+        .catch(() => { setCheckoutCreditBalance(0); setCheckoutCreditUse(0); });
+    }
     setCheckoutData({
       status: matchedClient?.is_barter ? 'Permuta' : 'Recebido',
-      value: Math.max(0, (appt.value || 0) - (appt.deposit || 0)),
+      value: remaining,
       paymentMethod: 'Pix',
       driveLink: '',
       barterDescription: matchedClient?.barter_description || '',
@@ -1004,8 +1057,19 @@ const Agenda = () => {
         .eq('id', selectedCheckout.id);
       if (apptError) throw apptError;
 
-      // 2. Se for "Recebido", lançar no financeiro (sessão)
-      if (checkoutData.status === 'Recebido' && (Number(checkoutData.value) > 0 || productsToProcess.length === 0)) {
+      // 2a. Baixa no crédito do cliente (se usar): consome o saldo,
+      // sem nova entrada no caixa — já entrou na criação do crédito.
+      if (checkoutData.status === 'Recebido' && checkoutCreditUse > 0 && selectedCheckout.client_id) {
+        await redeemClientCredit({
+          clientId: selectedCheckout.client_id,
+          amount: checkoutCreditUse,
+          appointmentId: selectedCheckout.id,
+          note: "Baixa no checkout da sessão",
+        });
+      }
+
+      // 2. Se for "Recebido", lançar no financeiro só o que foi pago agora
+      if (checkoutData.status === 'Recebido' && (Number(checkoutData.value) > 0 || (productsToProcess.length === 0 && checkoutCreditUse <= 0))) {
         const isMentoriaCheckout =
           String(selectedCheckout.client_name || "").toLowerCase().includes("mentoria") ||
           String((selectedCheckout as any).style || "").toLowerCase().includes("mentoria");
@@ -1919,6 +1983,30 @@ const Agenda = () => {
                   </div>
                 </div>
 
+                {(formCreditBalance > 0 || Number(editingAppointment?.credit_applied || 0) > 0) && formData.status !== "Oferecido" && (
+                  <div className="pt-2.5 border-t border-border/60 space-y-1.5">
+                    <Label className="text-xs font-semibold text-muted-foreground">
+                      Crédito do cliente disponível: {formatBRL(formCreditBalance)}
+                      {Number(editingAppointment?.credit_applied || 0) > 0
+                        ? ` • já abatido neste agendamento: ${formatBRL(Number(editingAppointment?.credit_applied || 0))}`
+                        : ""}
+                    </Label>
+                    {formCreditBalance > 0 && (
+                      <>
+                        <CurrencyInput
+                          value={formData.creditToApply}
+                          onChange={(val) => setFormData(prev => ({ ...prev, creditToApply: Math.min(val, formCreditBalance) }))}
+                          className="h-11 rounded-xl bg-background border-border/80 font-semibold"
+                        />
+                        <p className="text-[11px] text-muted-foreground">
+                          Valor do crédito a abater neste agendamento ao salvar. Não gera nova
+                          entrada no caixa.
+                        </p>
+                      </>
+                    )}
+                  </div>
+                )}
+
                 {formData.deposit > 0 && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2.5 border-t border-border/60">
                     <div className="space-y-1.5">
@@ -2056,6 +2144,11 @@ const Agenda = () => {
                   {selectedCheckout?.deposit ? (
                     <span className="text-xs text-primary font-semibold">Sinal Já Abatido: R$ {selectedCheckout.deposit.toLocaleString("pt-BR")}</span>
                   ) : null}
+                  {Number(selectedCheckout?.credit_applied || 0) > 0 ? (
+                    <span className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
+                      Crédito Já Abatido: {formatBRL(Number(selectedCheckout?.credit_applied || 0))}
+                    </span>
+                  ) : null}
                 </div>
               );
             })()}
@@ -2155,8 +2248,36 @@ const Agenda = () => {
 
             {checkoutData.status === 'Recebido' && (
               <>
+                {checkoutCreditBalance > 0 && (
+                  <div className="space-y-2 p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5">
+                    <Label>
+                      Usar crédito do cliente (saldo: {formatBRL(checkoutCreditBalance)})
+                    </Label>
+                    <CurrencyInput
+                      value={checkoutCreditUse}
+                      onChange={(val) => {
+                        const remainingTotal = Math.max(
+                          0,
+                          Number(selectedCheckout?.value || 0) -
+                            Number(selectedCheckout?.deposit || 0) -
+                            Number(selectedCheckout?.credit_applied || 0)
+                        );
+                        const use = Math.max(0, Math.min(val, checkoutCreditBalance, remainingTotal));
+                        setCheckoutCreditUse(use);
+                        setCheckoutData((prev) => ({
+                          ...prev,
+                          value: Math.max(0, remainingTotal - use),
+                        }));
+                      }}
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      A baixa consome o saldo do crédito e não gera nova entrada no caixa — o
+                      dinheiro já entrou quando o crédito foi criado.
+                    </p>
+                  </div>
+                )}
                 <div className="space-y-2">
-                  <Label>Valor Restante Recebido</Label>
+                  <Label>Valor Restante Recebido Agora</Label>
                   <CurrencyInput
                     value={checkoutData.value}
                     onChange={(val) => setCheckoutData(prev => ({ ...prev, value: val }))}
