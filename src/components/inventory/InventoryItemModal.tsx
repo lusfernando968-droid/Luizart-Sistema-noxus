@@ -48,6 +48,15 @@ const DEFAULT_FORM = {
   expiration_date: "",
   supplier: "",
   notes: "",
+  brand: "",
+  capacity_value: "",
+  capacity_unit: "",
+  percent_remaining: "",
+  item_type: "consumivel",
+  purchase_value: 0,
+  acquisition_date: "",
+  acquisition_estimated: false,
+  useful_life_years: "",
 };
 
 export function InventoryItemModal({
@@ -84,6 +93,29 @@ export function InventoryItemModal({
           : "",
         supplier: editingItem.supplier || "",
         notes: editingItem.notes || "",
+        brand: editingItem.brand || "",
+        capacity_value:
+          editingItem.capacity_value === null ||
+          editingItem.capacity_value === undefined
+            ? ""
+            : String(editingItem.capacity_value),
+        capacity_unit: editingItem.capacity_unit || "",
+        percent_remaining:
+          editingItem.percent_remaining === null ||
+          editingItem.percent_remaining === undefined
+            ? ""
+            : String(editingItem.percent_remaining),
+        item_type: editingItem.item_type || "consumivel",
+        purchase_value: Number(editingItem.purchase_value) || 0,
+        acquisition_date: editingItem.acquisition_date
+          ? editingItem.acquisition_date.slice(0, 10)
+          : "",
+        acquisition_estimated: Boolean(editingItem.acquisition_estimated),
+        useful_life_years:
+          editingItem.useful_life_years === null ||
+          editingItem.useful_life_years === undefined
+            ? ""
+            : String(editingItem.useful_life_years),
       });
     } else {
       setForm({
@@ -144,6 +176,32 @@ export function InventoryItemModal({
         expiration_date: form.expiration_date || null,
         supplier: form.supplier.trim(),
         notes: form.notes.trim(),
+        brand: form.brand.trim(),
+        capacity_value:
+          form.capacity_value.trim() === ""
+            ? null
+            : Number(form.capacity_value),
+        capacity_unit: form.capacity_unit.trim(),
+        percent_remaining:
+          form.percent_remaining.trim() === ""
+            ? null
+            : Math.min(100, Math.max(0, Number(form.percent_remaining))),
+        item_type: form.item_type,
+        purchase_value:
+          form.item_type === "equipamento"
+            ? Number(form.purchase_value) || Number(form.unit_cost) || 0
+            : null,
+        acquisition_date:
+          form.item_type === "equipamento" && form.acquisition_date
+            ? form.acquisition_date
+            : null,
+        acquisition_estimated:
+          form.item_type === "equipamento" && form.acquisition_estimated,
+        useful_life_years:
+          form.item_type === "equipamento" &&
+          form.useful_life_years.trim() !== ""
+            ? Number(form.useful_life_years)
+            : null,
         updated_at: new Date().toISOString(),
       };
 
@@ -192,7 +250,7 @@ export function InventoryItemModal({
         }
 
         // Cadastro + entrada inicial numa transação só (RPC).
-        const { error } = await supabase.rpc("inventory_create_item", {
+        const { data: createdItem, error } = await supabase.rpc("inventory_create_item", {
           p_name: payload.name,
           p_category: payload.category,
           p_unit: payload.unit,
@@ -217,6 +275,30 @@ export function InventoryItemModal({
               .eq("id", createdFinancialId);
           }
           throw error;
+        }
+
+        const createdId = (createdItem as { id?: string } | null)?.id;
+        if (createdId) {
+          const {
+            name: _n,
+            category: _c,
+            unit: _u,
+            quantity: _q,
+            min_quantity: _m,
+            unit_cost: _uc,
+            is_sellable: _s,
+            sale_price: _sp,
+            batch_number: _b,
+            expiration_date: _e,
+            supplier: _sup,
+            notes: _notes,
+            ...extraFields
+          } = payload;
+          const { error: extraError } = await supabase
+            .from("inventory_items")
+            .update(extraFields)
+            .eq("id", createdId);
+          if (extraError) throw extraError;
         }
 
         toast.success("Material cadastrado.");
@@ -416,6 +498,146 @@ export function InventoryItemModal({
               />
             </div>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <Label htmlFor="inv-brand">Marca</Label>
+              <Input
+                id="inv-brand"
+                value={form.brand}
+                onChange={(e) => setForm({ ...form, brand: e.target.value })}
+                placeholder="Ex: ON SKIN, Electric Ink"
+                className="mt-1"
+              />
+            </div>
+            <div>
+              <Label>Tipo</Label>
+              <Select
+                value={form.item_type}
+                onValueChange={(value) =>
+                  setForm({ ...form, item_type: value })
+                }
+              >
+                <SelectTrigger className="mt-1">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="consumivel">Consumível</SelectItem>
+                  <SelectItem value="equipamento">Equipamento</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          {form.item_type === "consumivel" ? (
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <Label htmlFor="inv-capacity">Capacidade</Label>
+                <Input
+                  id="inv-capacity"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={form.capacity_value}
+                  onChange={(e) =>
+                    setForm({ ...form, capacity_value: e.target.value })
+                  }
+                  placeholder="Ex: 240"
+                  className="mt-1"
+                />
+              </div>
+              <div>
+                <Label htmlFor="inv-capacity-unit">Un. capacidade</Label>
+                <Input
+                  id="inv-capacity-unit"
+                  value={form.capacity_unit}
+                  onChange={(e) =>
+                    setForm({ ...form, capacity_unit: e.target.value })
+                  }
+                  placeholder="ml, g, m, un"
+                  className="mt-1"
+                />
+              </div>
+              <div>
+                <Label htmlFor="inv-percent">% restante</Label>
+                <Input
+                  id="inv-percent"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="any"
+                  value={form.percent_remaining}
+                  onChange={(e) =>
+                    setForm({ ...form, percent_remaining: e.target.value })
+                  }
+                  placeholder="Ex: 70"
+                  className="mt-1"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-lg border p-3 space-y-3 bg-muted/30">
+              <p className="text-sm font-medium">Equipamento e depreciação</p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <Label htmlFor="inv-purchase">Valor de compra</Label>
+                  <CurrencyInput
+                    id="inv-purchase"
+                    value={form.purchase_value}
+                    onChange={(value) =>
+                      setForm({ ...form, purchase_value: value })
+                    }
+                    className="mt-1 bg-background"
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="inv-acquisition">Data de aquisição</Label>
+                  <Input
+                    id="inv-acquisition"
+                    type="date"
+                    value={form.acquisition_date}
+                    onChange={(e) =>
+                      setForm({ ...form, acquisition_date: e.target.value })
+                    }
+                    className="mt-1 bg-background"
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="inv-life">Vida útil (anos)</Label>
+                  <Input
+                    id="inv-life"
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={form.useful_life_years}
+                    onChange={(e) =>
+                      setForm({ ...form, useful_life_years: e.target.value })
+                    }
+                    placeholder="Ex: 5 ou 10"
+                    className="mt-1 bg-background"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center space-x-2">
+                <Checkbox
+                  id="inv-acquisition-estimated"
+                  checked={form.acquisition_estimated}
+                  onCheckedChange={(checked) =>
+                    setForm({
+                      ...form,
+                      acquisition_estimated: Boolean(checked),
+                    })
+                  }
+                />
+                <label
+                  htmlFor="inv-acquisition-estimated"
+                  className="text-sm font-medium cursor-pointer"
+                >
+                  Data de aquisição estimada
+                </label>
+              </div>
+            </div>
+          )}
 
           {!editingItem && Number(form.quantity) > 0 && (
             <div className="rounded-lg border p-3 space-y-3 bg-muted/40">

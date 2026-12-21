@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate } from "react-router-dom";
 import {
   AlertTriangle,
-  CalendarClock,
   DollarSign,
   History,
   Minus,
@@ -11,6 +10,7 @@ import {
   Plus,
   Search,
   Trash2,
+  Wrench,
 } from "lucide-react";
 import {
   AlertDialog,
@@ -46,12 +46,17 @@ import { InventoryMovementModal } from "@/components/inventory/InventoryMovement
 import { InventoryMovementsTab } from "@/components/inventory/InventoryMovementsTab";
 import {
   INVENTORY_CATEGORIES,
+  equipmentAgeYears,
+  equipmentDepreciatedValue,
+  equipmentPurchaseValue,
   formatCurrencyBRL,
   formatIsoDateBR,
   formatQuantity,
   getErrorMessage,
   getExpirationStatus,
+  isEquipment,
   isLowStock,
+  itemStockValue,
   type InventoryItem,
   type InventoryMovement,
   type InventoryMovementType,
@@ -119,30 +124,61 @@ export default function Inventory() {
     }
   }, [fetchInventoryData, isAssistant]);
 
+  const consumables = useMemo(
+    () => items.filter((item) => !isEquipment(item)),
+    [items]
+  );
+  const equipment = useMemo(
+    () =>
+      items
+        .filter(isEquipment)
+        .sort((a, b) => equipmentPurchaseValue(b) - equipmentPurchaseValue(a)),
+    [items]
+  );
+
   const metrics = useMemo(() => {
     let lowCount = 0;
     let expiringCount = 0;
-    let totalValue = 0;
+    let consumablesValue = 0;
+    let pendingCount = 0;
 
-    for (const item of items) {
+    for (const item of consumables) {
+      if (item.count_status === "a_contar") {
+        pendingCount += 1;
+        continue;
+      }
       if (isLowStock(item)) lowCount += 1;
       const exp = getExpirationStatus(item.expiration_date);
       if (exp.status === "expired" || exp.status === "expiring") {
         expiringCount += 1;
       }
-      totalValue += (Number(item.quantity) || 0) * (Number(item.unit_cost) || 0);
+      consumablesValue += itemStockValue(item);
     }
 
+    const equipmentValue = equipment.reduce(
+      (sum, item) => sum + equipmentPurchaseValue(item),
+      0
+    );
+    const equipmentDepreciated = equipment.reduce(
+      (sum, item) => sum + equipmentDepreciatedValue(item),
+      0
+    );
+
     return {
-      totalItems: items.length,
+      totalItems: consumables.length,
       lowCount,
       expiringCount,
-      totalValue,
+      pendingCount,
+      consumablesValue,
+      equipmentValue,
+      equipmentDepreciated,
+      grandTotal: consumablesValue + equipmentValue,
     };
-  }, [items]);
+  }, [consumables, equipment]);
 
   const attentionItems = useMemo(() => {
-    return items.filter((item) => {
+    return consumables.filter((item) => {
+      if (item.count_status === "a_contar") return false;
       const exp = getExpirationStatus(item.expiration_date);
       return (
         isLowStock(item) ||
@@ -150,11 +186,11 @@ export default function Inventory() {
         exp.status === "expiring"
       );
     });
-  }, [items]);
+  }, [consumables]);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return items.filter((item) => {
+    return consumables.filter((item) => {
       if (categoryFilter !== "all" && item.category !== categoryFilter) {
         return false;
       }
@@ -169,11 +205,12 @@ export default function Inventory() {
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
+        (item.brand || "").toLowerCase().includes(q) ||
         (item.batch_number || "").toLowerCase().includes(q) ||
         (item.supplier || "").toLowerCase().includes(q)
       );
     });
-  }, [items, search, categoryFilter, statusFilter]);
+  }, [consumables, search, categoryFilter, statusFilter]);
 
   if (isAssistant) {
     return <Navigate to="/agenda" replace />;
@@ -236,6 +273,19 @@ export default function Inventory() {
           </Badge>
         ) : null}
 
+        {item.count_status === "a_contar" && (
+          <Badge variant="outline" className="text-[11px]">
+            A contar
+          </Badge>
+        )}
+
+        {item.percent_remaining !== null &&
+          item.percent_remaining !== undefined && (
+            <Badge variant="secondary" className="text-[11px]">
+              {Number(item.percent_remaining).toLocaleString("pt-BR")}% restante
+            </Badge>
+          )}
+
         {item.is_sellable && Number(item.sale_price) > 0 && (
           <Badge
             variant="outline"
@@ -288,10 +338,9 @@ export default function Inventory() {
               <TableRow>
                 <TableHead>Material</TableHead>
                 <TableHead>Categoria</TableHead>
-                <TableHead>Lote / Validade</TableHead>
                 <TableHead>Quantidade</TableHead>
-                <TableHead>Mínimo</TableHead>
-                <TableHead>Custo Unit.</TableHead>
+                <TableHead>Preço ref.</TableHead>
+                <TableHead className="text-right">Valor em estoque</TableHead>
                 <TableHead className="text-right">Ações</TableHead>
               </TableRow>
             </TableHeader>
@@ -308,25 +357,30 @@ export default function Inventory() {
                           </span>
                           {renderStatusBadges(item)}
                         </div>
-                        {item.supplier && (
+                        {(item.brand || item.supplier) && (
                           <p className="text-xs text-muted-foreground">
-                            {item.supplier}
+                            {[item.brand, item.supplier].filter(Boolean).join(" • ")}
                           </p>
                         )}
+                        {item.capacity_value ? (
+                          <p className="text-xs text-muted-foreground">
+                            Capacidade:{" "}
+                            {Number(item.capacity_value).toLocaleString("pt-BR")}{" "}
+                            {item.capacity_unit}
+                            {item.percent_remaining !== null &&
+                            item.percent_remaining !== undefined
+                              ? ` • ~${Math.round(
+                                  (Number(item.capacity_value) *
+                                    Number(item.percent_remaining)) /
+                                    100
+                                ).toLocaleString("pt-BR")} ${item.capacity_unit} restantes`
+                              : ""}
+                          </p>
+                        ) : null}
                       </div>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
                       {item.category}
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
-                      <div className="space-y-0.5">
-                        <div>
-                          {item.batch_number
-                            ? `Lote ${item.batch_number}`
-                            : "Sem lote"}
-                        </div>
-                        <div>{formatIsoDateBR(item.expiration_date)}</div>
-                      </div>
                     </TableCell>
                     <TableCell>
                       <span
@@ -338,14 +392,21 @@ export default function Inventory() {
                       >
                         {formatQuantity(item.quantity, item.unit)}
                       </span>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {formatQuantity(item.min_quantity, item.unit)}
+                      {Number(item.min_quantity) > 0 && (
+                        <span className="block text-xs text-muted-foreground">
+                          mín. {formatQuantity(item.min_quantity, item.unit)}
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell>
                       {item.unit_cost > 0
                         ? formatCurrencyBRL(item.unit_cost)
                         : "—"}
+                    </TableCell>
+                    <TableCell className="text-right font-semibold">
+                      {item.count_status === "a_contar"
+                        ? "—"
+                        : formatCurrencyBRL(itemStockValue(item))}
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="inline-flex items-center gap-1">
@@ -413,6 +474,7 @@ export default function Inventory() {
                     </p>
                     <p className="text-xs text-muted-foreground">
                       {item.category}
+                      {item.brand ? ` • ${item.brand}` : ""}
                       {item.supplier ? ` • ${item.supplier}` : ""}
                     </p>
                   </div>
@@ -437,11 +499,11 @@ export default function Inventory() {
                     </span>
                   </div>
                   <div>
-                    <span className="text-muted-foreground block">Custo</span>
+                    <span className="text-muted-foreground block">Valor</span>
                     <span className="font-medium">
-                      {item.unit_cost > 0
-                        ? formatCurrencyBRL(item.unit_cost)
-                        : "—"}
+                      {item.count_status === "a_contar"
+                        ? "a contar"
+                        : formatCurrencyBRL(itemStockValue(item))}
                     </span>
                   </div>
                 </div>
@@ -506,7 +568,7 @@ export default function Inventory() {
       <div className="page-header flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="page-title">Estoque</h1>
-          <p className="page-subtitle">Materiais, validade e movimentações</p>
+          <p className="page-subtitle">Materiais, valores, equipamentos e movimentações</p>
         </div>
         <Button onClick={openCreateModal} className="gap-2 w-full sm:w-auto">
           <Plus className="h-4 w-4" />
@@ -514,94 +576,70 @@ export default function Inventory() {
         </Button>
       </div>
 
-      {/* KPIs */}
+      {/* KPIs de valor */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-4">
-        <div className="stat-card">
-          <div className="flex items-center gap-3">
-            <div className="rounded-lg bg-muted p-2.5">
-              <Package className="h-5 w-5 text-foreground" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs sm:text-sm text-muted-foreground truncate">
-                Itens
-              </p>
-              <p className="text-lg sm:text-xl font-bold text-foreground">
-                {metrics.totalItems}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="stat-card">
-          <div className="flex items-center gap-3">
-            <div className="rounded-lg bg-muted p-2.5">
-              <AlertTriangle
-                className={
-                  metrics.lowCount > 0
-                    ? "h-5 w-5 text-amber-600"
-                    : "h-5 w-5 text-foreground"
-                }
-              />
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs sm:text-sm text-muted-foreground truncate">
-                Estoque Baixo
-              </p>
-              <p className="text-lg sm:text-xl font-bold text-foreground">
-                {metrics.lowCount}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="stat-card">
-          <div className="flex items-center gap-3">
-            <div className="rounded-lg bg-muted p-2.5">
-              <CalendarClock
-                className={
-                  metrics.expiringCount > 0
-                    ? "h-5 w-5 text-destructive"
-                    : "h-5 w-5 text-foreground"
-                }
-              />
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs sm:text-sm text-muted-foreground truncate">
-                Validade
-              </p>
-              <p className="text-lg sm:text-xl font-bold text-foreground">
-                {metrics.expiringCount}
-              </p>
+        {[
+          {
+            label: "Consumíveis em estoque",
+            value: metrics.consumablesValue,
+            icon: Package,
+          },
+          {
+            label: "Equipamentos (compra)",
+            value: metrics.equipmentValue,
+            icon: Wrench,
+          },
+          {
+            label: "Equipamentos (depreciado)",
+            value: metrics.equipmentDepreciated,
+            icon: Wrench,
+          },
+          {
+            label: "Total geral",
+            value: metrics.grandTotal,
+            icon: DollarSign,
+          },
+        ].map(({ label, value, icon: Icon }) => (
+          <div key={label} className="stat-card">
+            <div className="flex items-center gap-3">
+              <div className="rounded-lg bg-muted p-2.5">
+                <Icon className="h-5 w-5 text-foreground" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm text-muted-foreground truncate">
+                  {label}
+                </p>
+                <p className="text-lg sm:text-xl font-bold text-foreground truncate">
+                  {formatCurrencyBRL(value)}
+                </p>
+              </div>
             </div>
           </div>
-        </div>
-
-        <div className="stat-card">
-          <div className="flex items-center gap-3">
-            <div className="rounded-lg bg-muted p-2.5">
-              <DollarSign className="h-5 w-5 text-foreground" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs sm:text-sm text-muted-foreground truncate">
-                Valor Total
-              </p>
-              <p className="text-lg sm:text-xl font-bold text-foreground truncate">
-                {formatCurrencyBRL(metrics.totalValue)}
-              </p>
-            </div>
-          </div>
-        </div>
+        ))}
       </div>
+      {metrics.pendingCount > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {metrics.pendingCount} itens ainda a contar (agulhas soldadas e
+          biqueiras) — fora do total de consumíveis até a contagem física.
+        </p>
+      )}
 
       {/* Abas abaixo do cabeçalho */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-        <TabsList className="bg-muted p-1 grid w-full grid-cols-3 sm:inline-flex sm:w-auto">
+        <TabsList className="bg-muted p-1 grid w-full grid-cols-4 sm:inline-flex sm:w-auto">
           <TabsTrigger
             value="itens"
             className="rounded-sm flex items-center justify-center gap-2 text-xs font-semibold px-3 sm:px-4"
           >
             <Package className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Itens</span>
+            <span className="truncate">Consumíveis</span>
+          </TabsTrigger>
+          <TabsTrigger
+            value="equipamentos"
+            className="rounded-sm flex items-center justify-center gap-2 text-xs font-semibold px-3 sm:px-4"
+          >
+            <Wrench className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Equipamentos</span>
           </TabsTrigger>
           <TabsTrigger
             value="reposicao"
@@ -634,7 +672,7 @@ export default function Inventory() {
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar material, lote ou fornecedor..."
+                placeholder="Buscar material, marca, lote ou fornecedor..."
                 className="pl-9 bg-card"
               />
             </div>
@@ -667,6 +705,95 @@ export default function Inventory() {
           </div>
 
           {renderItemsView(filteredItems, "Nenhum material encontrado.")}
+        </TabsContent>
+
+
+        <TabsContent value="equipamentos" className="m-0 space-y-4">
+          {loading ? (
+            <div className="bg-card rounded-xl border p-8 text-center text-sm text-muted-foreground">
+              Carregando equipamentos...
+            </div>
+          ) : equipment.length === 0 ? (
+            <div className="bg-card rounded-xl border p-8 text-center text-sm text-muted-foreground">
+              Nenhum equipamento registrado.
+            </div>
+          ) : (
+            <div className="bg-card rounded-xl border shadow-sm overflow-hidden">
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Equipamento</TableHead>
+                      <TableHead>Aquisição</TableHead>
+                      <TableHead>Idade</TableHead>
+                      <TableHead>Vida útil</TableHead>
+                      <TableHead className="text-right">Valor de compra</TableHead>
+                      <TableHead className="text-right">Depreciado</TableHead>
+                      <TableHead className="text-right">Ações</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {equipment.map((item) => {
+                      const age = equipmentAgeYears(item);
+                      return (
+                        <TableRow key={item.id}>
+                          <TableCell>
+                            <div className="space-y-0.5">
+                              <span className="font-medium text-foreground">
+                                {item.name}
+                              </span>
+                              {item.brand && (
+                                <p className="text-xs text-muted-foreground">
+                                  {item.brand}
+                                </p>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {item.acquisition_date
+                              ? `${formatIsoDateBR(item.acquisition_date)}${item.acquisition_estimated ? " (estimada)" : ""}`
+                              : "Não informada"}
+                          </TableCell>
+                          <TableCell className="text-muted-foreground">
+                            {age === null
+                              ? "—"
+                              : `${age.toLocaleString("pt-BR", { maximumFractionDigits: 1 })} anos`}
+                          </TableCell>
+                          <TableCell className="text-muted-foreground">
+                            {item.useful_life_years
+                              ? `${Number(item.useful_life_years)} anos`
+                              : "—"}
+                          </TableCell>
+                          <TableCell className="text-right font-medium">
+                            {formatCurrencyBRL(equipmentPurchaseValue(item))}
+                          </TableCell>
+                          <TableCell className="text-right font-semibold">
+                            {formatCurrencyBRL(equipmentDepreciatedValue(item))}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => openEditModal(item)}
+                              title="Editar equipamento"
+                              className="h-8 w-8"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+              <p className="px-4 py-3 text-xs text-muted-foreground border-t">
+                Depreciação linear estimada. Sem data de aquisição, o valor
+                depreciado mantém o valor de compra — edite o equipamento para
+                informar a data e acompanhar a depreciação ao longo dos anos.
+              </p>
+            </div>
+          )}
         </TabsContent>
 
         <TabsContent value="reposicao" className="m-0 space-y-4">

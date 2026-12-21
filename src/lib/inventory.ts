@@ -15,7 +15,11 @@ export const INVENTORY_UNITS = [
   { value: "frasco", label: "Frasco" },
   { value: "par", label: "Par" },
   { value: "rolo", label: "Rolo" },
+  { value: "pote", label: "Pote" },
 ] as const;
+
+export type InventoryItemType = "consumivel" | "equipamento";
+export type InventoryCountStatus = "contado" | "a_contar";
 
 export type InventoryMovementType = "entrada" | "saida" | "ajuste";
 
@@ -33,8 +37,61 @@ export interface InventoryItem {
   expiration_date: string | null;
   supplier: string;
   notes: string;
+  brand?: string;
+  capacity_value?: number | null;
+  capacity_unit?: string;
+  percent_remaining?: number | null;
+  item_type?: InventoryItemType;
+  count_status?: InventoryCountStatus;
+  purchase_value?: number | null;
+  acquisition_date?: string | null;
+  acquisition_estimated?: boolean;
+  useful_life_years?: number | null;
   created_at?: string;
   updated_at?: string;
+}
+
+/** Valor em estoque do consumível: qtd × preço de referência × % restante. */
+export function itemStockValue(item: InventoryItem): number {
+  const percent =
+    item.percent_remaining === null || item.percent_remaining === undefined
+      ? 100
+      : Number(item.percent_remaining);
+  const raw =
+    (Number(item.quantity) || 0) * (Number(item.unit_cost) || 0) * (percent / 100);
+  return Math.round(raw * 100) / 100;
+}
+
+export function isEquipment(item: InventoryItem): boolean {
+  return item.item_type === "equipamento";
+}
+
+export function equipmentPurchaseValue(item: InventoryItem): number {
+  return Number(item.purchase_value ?? item.unit_cost) || 0;
+}
+
+/** Idade em anos a partir da aquisição; null quando a data não foi informada. */
+export function equipmentAgeYears(
+  item: InventoryItem,
+  referenceDate: Date = new Date()
+): number | null {
+  if (!item.acquisition_date) return null;
+  const acquired = parseLocalDate(item.acquisition_date);
+  if (!acquired) return null;
+  const ms = referenceDate.getTime() - acquired.getTime();
+  return Math.max(0, ms / (1000 * 60 * 60 * 24 * 365.25));
+}
+
+/** Depreciação linear: valor × max(0, 1 − idade/vida útil). Sem data, mantém o valor de compra. */
+export function equipmentDepreciatedValue(
+  item: InventoryItem,
+  referenceDate: Date = new Date()
+): number {
+  const value = equipmentPurchaseValue(item);
+  const age = equipmentAgeYears(item, referenceDate);
+  const life = Number(item.useful_life_years) || 0;
+  if (age === null || life <= 0) return value;
+  return Math.round(value * Math.max(0, 1 - age / life) * 100) / 100;
 }
 
 export interface InventoryMovement {
