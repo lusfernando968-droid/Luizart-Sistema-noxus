@@ -206,42 +206,48 @@ export function ClientCreditCard({
 
   return (
     <div className="bg-card rounded-xl border shadow-sm p-4 sm:p-6 text-foreground space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-          <PiggyBank className="h-4 w-4 text-primary shrink-0" />
-          <h3 className="font-bold text-base text-foreground shrink-0">Crédito do Cliente</h3>
-          <span
-            className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
-              balance > 0
-                ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
-                : "bg-muted text-muted-foreground border-border"
-            }`}
+      <div className="flex flex-col gap-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+            <PiggyBank className="h-4 w-4 text-primary shrink-0" />
+            <h3 className="font-bold text-base text-foreground">Crédito do Cliente</h3>
+            <span
+              className={`text-xs font-bold px-2.5 py-0.5 rounded-full border whitespace-nowrap ${
+                balance > 0
+                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                  : "bg-muted text-muted-foreground border-border"
+              }`}
+            >
+              {loading ? "Carregando..." : `Saldo disponível: ${formatBRL(balance)}`}
+            </span>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-8 px-2 shrink-0 text-xs text-muted-foreground hover:text-foreground gap-1"
+            onClick={() => setExpanded(!expanded)}
           >
-            {loading ? "Carregando..." : `Saldo disponível: ${formatBRL(balance)}`}
-          </span>
+            {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </Button>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
             size="sm"
-            className="h-8 text-xs gap-1.5"
+            className="h-8 flex-1 min-w-[140px] sm:flex-none text-xs gap-1.5"
             onClick={() => setAddOpen(true)}
           >
             <Plus className="w-3.5 h-3.5" /> Adicionar crédito
           </Button>
           {balance > 0 && (
-            <Button size="sm" className="h-8 text-xs gap-1.5" onClick={openRedeem}>
+            <Button
+              size="sm"
+              className="h-8 flex-1 min-w-[140px] sm:flex-none text-xs gap-1.5"
+              onClick={openRedeem}
+            >
               <Wallet className="w-3.5 h-3.5" /> Dar baixa / resgatar
             </Button>
           )}
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1"
-            onClick={() => setExpanded(!expanded)}
-          >
-            {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-          </Button>
         </div>
       </div>
 
@@ -321,7 +327,7 @@ export function ClientCreditCard({
 
       {/* Adicionar crédito */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent className="sm:max-w-[420px]">
+        <DialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-[420px]">
           <DialogHeader>
             <DialogTitle>Adicionar crédito — {clientName}</DialogTitle>
           </DialogHeader>
@@ -368,7 +374,7 @@ export function ClientCreditCard({
 
       {/* Resgatar / dar baixa */}
       <Dialog open={redeemOpen} onOpenChange={setRedeemOpen}>
-        <DialogContent className="sm:max-w-[420px]">
+        <DialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-[420px]">
           <DialogHeader>
             <DialogTitle>Dar baixa no crédito — {clientName}</DialogTitle>
           </DialogHeader>
