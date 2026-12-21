@@ -260,7 +260,7 @@ function mapSessionsForDate(
   const dayAppts = appointments.filter((a) => normalizeDateToIso(a.date) === targetDate);
   const cancelledCount = dayAppts.filter((a) => a.status === "Cancelado").length;
   const activeAppts = dayAppts
-    .filter((a) => a.status !== "Cancelado")
+    .filter((a) => a.status !== "Cancelado" && a.status !== "Oferecido")
     .sort((a, b) => (a.start_time || "").localeCompare(b.start_time || ""));
 
   const namedInputs = activeAppts
@@ -349,7 +349,7 @@ export function buildScheduleOverview(
     const d = normalizeDateToIso(a.date);
     return d ? d.startsWith(dates.month) : false;
   });
-  const monthActive = monthAppts.filter((a) => a.status !== "Cancelado");
+  const monthActive = monthAppts.filter((a) => a.status !== "Cancelado" && a.status !== "Oferecido");
   const monthConfirmed = monthAppts.filter(
     (a) => a.status === "Confirmado" || a.status === "Agendado"
   );
@@ -362,7 +362,7 @@ export function buildScheduleOverview(
 
   let totalMinutesAllTime = 0;
   let durationCount = 0;
-  const allNonCancelled = dataset.appointments.filter((a) => a.status !== "Cancelado");
+  const allNonCancelled = dataset.appointments.filter((a) => a.status !== "Cancelado" && a.status !== "Oferecido");
   for (const appt of allNonCancelled) {
     const mins = computeDurationMinutes(appt.start_time, appt.end_time);
     if (mins > 0) {
@@ -378,7 +378,7 @@ export function buildScheduleOverview(
   const pendingAnamnesisClientIds = new Set<string>();
   for (const appt of dataset.appointments) {
     const d = normalizeDateToIso(appt.date);
-    if (!d || appt.status === "Cancelado" || !appt.client_id) continue;
+    if (!d || appt.status === "Cancelado" || appt.status === "Oferecido" || !appt.client_id) continue;
     if (d >= dates.today && d <= nextDaysEnd && !anamnesisClientIds.has(appt.client_id)) {
       pendingAnamnesisClientIds.add(appt.client_id);
     }

@@ -310,6 +310,13 @@
   color: #94a3b8 !important;
 }
 
+/* Horário oferecido (aguardando confirmação): transparente, só contorno tracejado */
+.fc .fc-offered-event {
+  background: transparent !important;
+  border: 1.5px dashed hsl(var(--primary)) !important;
+  box-shadow: none !important;
+}
+
 /* Background Event de Bloqueio - Sutil e harmonizado com a grade */
 .fc .fc-bg-event.fc-block-bg-event {
   background: repeating-linear-gradient(

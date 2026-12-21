@@ -109,6 +109,15 @@ export function AgendaRegistry({ appointments, clients }: any) {
             {status}
           </Badge>
         );
+      case "Oferecido":
+        return (
+          <Badge
+            variant="outline"
+            className="text-[10px] px-2 py-0 font-semibold text-primary border-dashed border-primary/60 bg-transparent"
+          >
+            Oferecido
+          </Badge>
+        );
       case "Para Remarcar":
         return (
           <Badge
@@ -179,6 +188,7 @@ export function AgendaRegistry({ appointments, clients }: any) {
             <SelectItem value="Concluído">Concluído</SelectItem>
             <SelectItem value="Agendado">Agendado</SelectItem>
             <SelectItem value="Confirmado">Confirmado</SelectItem>
+            <SelectItem value="Oferecido">Oferecido</SelectItem>
             <SelectItem value="Para Remarcar">Para Remarcar</SelectItem>
             <SelectItem value="Cancelado">Cancelado</SelectItem>
           </SelectContent>

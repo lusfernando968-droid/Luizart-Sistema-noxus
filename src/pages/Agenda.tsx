@@ -316,6 +316,7 @@ const Agenda = () => {
       case "Reagendado": return { backgroundColor: "#3b82f6", borderColor: "#3b82f6" };
       case "Cancelado": return { backgroundColor: "hsl(var(--destructive))", borderColor: "hsl(var(--destructive))" };
       case "Para Remarcar": return { backgroundColor: "#f97316", borderColor: "#f97316" };
+      case "Oferecido": return { backgroundColor: "transparent", borderColor: "hsl(var(--primary))" };
       default: return { backgroundColor: "hsl(var(--muted))", borderColor: "hsl(var(--muted))" };
     }
   };
@@ -390,7 +391,8 @@ const Agenda = () => {
           end: `${appt.date}T${appt.endTime || appt.startTime}`,
           backgroundColor: colors.backgroundColor,
           borderColor: colors.borderColor,
-          textColor: "#ffffff",
+          textColor: appt.status === "Oferecido" ? "hsl(var(--primary))" : "#ffffff",
+          className: appt.status === "Oferecido" ? "fc-offered-event" : undefined,
           extendedProps: {
             isBlock: false,
             isMentoria,
@@ -516,6 +518,7 @@ const Agenda = () => {
       case "Concluído": return "bg-primary/10 text-primary";
       case "Cancelado": return "bg-destructive/10 text-destructive";
       case "Para Remarcar": return "bg-orange-500/10 text-orange-500";
+      case "Oferecido": return "bg-transparent text-primary border border-dashed border-primary/60";
       default: return "bg-muted text-muted-foreground";
     }
   };
@@ -680,7 +683,8 @@ const Agenda = () => {
       }
 
       // Sincronização automática com o módulo de Mentorias (mentorship_meetings e mentorship_profiles)
-      if (savedApptId) {
+      // Horário apenas oferecido não vira encontro de mentoria até ser confirmado.
+      if (savedApptId && finalStatus !== "Oferecido") {
         if (isMentoria) {
           const [sh, sm] = (formData.startTime || "09:00").split(":").map(Number);
           const [eh, em] = (formData.endTime || "10:00").split(":").map(Number);
@@ -753,7 +757,7 @@ const Agenda = () => {
         }
       }
 
-      if (formData.deposit > 0) {
+      if (formData.deposit > 0 && finalStatus !== "Oferecido") {
         try {
           const { data: existingSinal } = await supabase
             .from('financial_transactions')
@@ -789,7 +793,9 @@ const Agenda = () => {
       await fetchAppointments();
       setModalOpen(false);
       toast.success(
-        isMentoria
+        finalStatus === "Oferecido"
+          ? "Horário oferecido registrado — aguardando confirmação do cliente."
+          : isMentoria
           ? "Sessão de mentoria agendada e vinculada ao perfil do aluno!"
           : "Agendamento salvo com sucesso!"
       );
@@ -1178,9 +1184,10 @@ const Agenda = () => {
     }
 
     const isMentoria = Boolean(eventInfo.event.extendedProps?.isMentoria);
+    const isOffered = eventInfo.event.extendedProps?.status === "Oferecido";
 
     return (
-      <div className="w-full h-full flex flex-col overflow-hidden text-xs text-white p-1 min-h-[20px]">
+      <div className={`w-full h-full flex flex-col overflow-hidden text-xs p-1 min-h-[20px] ${isOffered ? "text-primary" : "text-white"}`}>
         <div className="font-semibold truncate leading-tight flex items-center gap-1">
           {isMentoria && <BookOpen className="w-3.5 h-3.5 text-white shrink-0" title="Sessão de Mentoria" />}
           <span>{eventInfo.timeText}</span>
@@ -1191,6 +1198,11 @@ const Agenda = () => {
           )}
           <span className="font-medium">{eventInfo.event.title}</span>
         </div>
+        {isOffered && (
+          <div className="truncate text-[10px] font-semibold uppercase tracking-wide opacity-80">
+            Oferecido · aguardando confirmação
+          </div>
+        )}
       </div>
     );
   };
@@ -1811,6 +1823,7 @@ const Agenda = () => {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="Agendado">Agendado</SelectItem>
+                    <SelectItem value="Oferecido">Oferecido (aguardando confirmação)</SelectItem>
                     <SelectItem value="Confirmado">Confirmado</SelectItem>
                     <SelectItem value="Concluído">Concluído</SelectItem>
                     <SelectItem value="Cancelado">Cancelado</SelectItem>
@@ -1952,7 +1965,30 @@ const Agenda = () => {
             )}
 
             <div className="flex items-center gap-2">
-              {editingAppointment && formData.status !== "Concluído" && (
+              {editingAppointment && editingAppointment.status === "Oferecido" && (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-10 px-3 rounded-xl text-xs font-semibold gap-1.5 border-border/80"
+                    onClick={() => setDeleteAlertOpen(true)}
+                  >
+                    Liberar horário
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-10 px-3 rounded-xl text-xs font-semibold gap-1.5 border-primary/50 text-primary"
+                    onClick={() => handleSave("Agendado")}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>Confirmar horário</span>
+                  </Button>
+                </>
+              )}
+              {editingAppointment && formData.status !== "Concluído" && editingAppointment.status !== "Oferecido" && (
                 <Button
                   type="button"
                   variant="outline"
