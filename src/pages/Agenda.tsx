@@ -391,7 +391,7 @@ const Agenda = () => {
           end: `${appt.date}T${appt.endTime || appt.startTime}`,
           backgroundColor: colors.backgroundColor,
           borderColor: colors.borderColor,
-          textColor: appt.status === "Oferecido" ? "hsl(var(--primary))" : "#ffffff",
+          textColor: appt.status === "Oferecido" ? "hsl(var(--foreground))" : "#ffffff",
           className: appt.status === "Oferecido" ? "fc-offered-event" : undefined,
           extendedProps: {
             isBlock: false,
@@ -1187,7 +1187,7 @@ const Agenda = () => {
     const isOffered = eventInfo.event.extendedProps?.status === "Oferecido";
 
     return (
-      <div className={`w-full h-full flex flex-col overflow-hidden text-xs p-1 min-h-[20px] ${isOffered ? "text-primary" : "text-white"}`}>
+      <div className={`w-full h-full flex flex-col overflow-hidden text-xs p-1 min-h-[20px] ${isOffered ? "text-foreground" : "text-white"}`}>
         <div className="font-semibold truncate leading-tight flex items-center gap-1">
           {isMentoria && <BookOpen className="w-3.5 h-3.5 text-white shrink-0" title="Sessão de Mentoria" />}
           <span>{eventInfo.timeText}</span>

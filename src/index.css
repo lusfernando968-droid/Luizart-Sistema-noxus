@@ -382,6 +382,12 @@
   color: #ffffff !important;
 }
 
+/* Horário oferecido: fundo transparente, texto escuro para enxergar o cliente */
+.fc .fc-offered-event,
+.fc .fc-offered-event * {
+  color: hsl(var(--foreground)) !important;
+}
+
 /* Dot events should follow the foreground color (dark blue/black) */
 .fc-daygrid-dot-event {
   color: hsl(var(--foreground)) !important;
