@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate } from "react-router-dom";
 import {
   AlertTriangle,
+  BarChart3,
   DollarSign,
   History,
   Minus,
@@ -44,6 +45,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { InventoryItemModal } from "@/components/inventory/InventoryItemModal";
 import { InventoryMovementModal } from "@/components/inventory/InventoryMovementModal";
 import { InventoryMovementsTab } from "@/components/inventory/InventoryMovementsTab";
+import { InventoryChartsTab } from "@/components/inventory/InventoryChartsTab";
 import {
   INVENTORY_CATEGORIES,
   equipmentAgeYears,
@@ -140,13 +142,9 @@ export default function Inventory() {
     let lowCount = 0;
     let expiringCount = 0;
     let consumablesValue = 0;
-    let pendingCount = 0;
 
     for (const item of consumables) {
-      if (item.count_status === "a_contar") {
-        pendingCount += 1;
-        continue;
-      }
+      if (item.count_status === "a_contar") continue;
       if (isLowStock(item)) lowCount += 1;
       const exp = getExpirationStatus(item.expiration_date);
       if (exp.status === "expired" || exp.status === "expiring") {
@@ -168,7 +166,6 @@ export default function Inventory() {
       totalItems: consumables.length,
       lowCount,
       expiringCount,
-      pendingCount,
       consumablesValue,
       equipmentValue,
       equipmentDepreciated,
@@ -617,16 +614,9 @@ export default function Inventory() {
           </div>
         ))}
       </div>
-      {metrics.pendingCount > 0 && (
-        <p className="text-xs text-muted-foreground">
-          {metrics.pendingCount} itens ainda a contar (agulhas soldadas e
-          biqueiras) — fora do total de consumíveis até a contagem física.
-        </p>
-      )}
-
       {/* Abas abaixo do cabeçalho */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-        <TabsList className="bg-muted p-1 grid w-full grid-cols-4 sm:inline-flex sm:w-auto">
+        <TabsList className="bg-muted p-1 grid w-full grid-cols-5 sm:inline-flex sm:w-auto">
           <TabsTrigger
             value="itens"
             className="rounded-sm flex items-center justify-center gap-2 text-xs font-semibold px-3 sm:px-4"
@@ -640,6 +630,13 @@ export default function Inventory() {
           >
             <Wrench className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">Equipamentos</span>
+          </TabsTrigger>
+          <TabsTrigger
+            value="graficos"
+            className="rounded-sm flex items-center justify-center gap-2 text-xs font-semibold px-3 sm:px-4"
+          >
+            <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Gráficos</span>
           </TabsTrigger>
           <TabsTrigger
             value="reposicao"
@@ -794,6 +791,14 @@ export default function Inventory() {
               </p>
             </div>
           )}
+        </TabsContent>
+
+        <TabsContent value="graficos" className="m-0">
+          <InventoryChartsTab
+            consumables={consumables}
+            equipment={equipment}
+            loading={loading}
+          />
         </TabsContent>
 
         <TabsContent value="reposicao" className="m-0 space-y-4">

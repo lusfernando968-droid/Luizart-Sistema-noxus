@@ -53,14 +53,6 @@ BEGIN
     RETURN;
   END IF;
 
-  -- Itens antigos ainda não contados: manter, marcados "a contar"
-  -- (fora do total de consumíveis até a contagem física).
-  UPDATE luizart.inventory_items
-     SET count_status = 'a_contar',
-         notes = TRIM(BOTH ' ' FROM notes || ' A contar (contagem física pendente em 21/12/2026).'),
-         updated_at = now()
-   WHERE name ILIKE 'agulha soldada%' OR name ILIKE 'biqueira%';
-
   -- Casa itens antigos com a contagem para migrar no lugar (sem apagar histórico).
   UPDATE luizart.inventory_items SET seed_key = 'cartucho-1207rs' WHERE name ILIKE 'cartucho on skin bucha 1207rs%';
   UPDATE luizart.inventory_items SET seed_key = 'cartucho-1211rs' WHERE name ILIKE 'cartucho on skin bucha 1211rs%';
