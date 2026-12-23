@@ -37,7 +37,7 @@ const TYPE_META: Record<
     className: "bg-primary/10 text-primary border-primary/20",
   },
   saida: {
-    label: "Saída",
+    label: "Baixa",
     prefix: "-",
     className: "bg-muted text-foreground border-border",
   },
@@ -79,8 +79,38 @@ export function InventoryMovementsTab({
     });
   }, [movements, search, typeFilter]);
 
+  const recentExits = useMemo(() => {
+    const since = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    return movements.filter(
+      (mov) =>
+        mov.movement_type === "saida" &&
+        new Date(mov.created_at).getTime() >= since
+    );
+  }, [movements]);
+  const recentExitQty = recentExits.reduce(
+    (sum, mov) => sum + (Number(mov.quantity) || 0),
+    0
+  );
+
   return (
     <div className="space-y-4">
+      <div className="bg-card rounded-xl border p-4 shadow-sm flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="font-semibold text-sm">Baixas dos últimos 7 dias</p>
+          <p className="text-xs text-muted-foreground">
+            {recentExits.length === 0
+              ? "Nenhuma baixa registrada no período."
+              : recentExits
+                  .slice(0, 3)
+                  .map((mov) => `${mov.item_name} −${mov.quantity}`)
+                  .join(" • ")}
+          </p>
+        </div>
+        <Badge variant="secondary" className="text-xs">
+          {recentExits.length} baixa{recentExits.length === 1 ? "" : "s"} •{" "}
+          {recentExitQty} un
+        </Badge>
+      </div>
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
           <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
@@ -98,7 +128,7 @@ export function InventoryMovementsTab({
           <SelectContent>
             <SelectItem value="all">Todos os tipos</SelectItem>
             <SelectItem value="entrada">Entradas</SelectItem>
-            <SelectItem value="saida">Saídas</SelectItem>
+            <SelectItem value="saida">Baixas</SelectItem>
             <SelectItem value="ajuste">Ajustes</SelectItem>
           </SelectContent>
         </Select>

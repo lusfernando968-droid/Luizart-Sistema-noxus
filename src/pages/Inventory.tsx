@@ -91,6 +91,9 @@ export default function Inventory() {
 
   const [deleteTarget, setDeleteTarget] = useState<InventoryItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [quickExitTarget, setQuickExitTarget] =
+    useState<InventoryItem | null>(null);
+  const [quickExiting, setQuickExiting] = useState(false);
 
   const fetchInventoryData = useCallback(async () => {
     try {
@@ -230,6 +233,35 @@ export default function Inventory() {
     setMovementItem(item);
     setMovementInitialType(type);
     setMovementModalOpen(true);
+  };
+
+  const handleQuickExit = async () => {
+    if (!quickExitTarget) return;
+    setQuickExiting(true);
+    try {
+      const { error } = await supabase.rpc("inventory_register_movement", {
+        p_item_id: quickExitTarget.id,
+        p_movement_type: "saida",
+        p_quantity: 1,
+        p_reason: "Baixa rápida — uso em sessão",
+        p_unit_cost: null,
+        p_batch_number: null,
+        p_expiration_date: null,
+        p_financial_transaction_id: null,
+        p_total_cost: null,
+      });
+      if (error) throw error;
+      toast.success(
+        `Baixa registrada: ${quickExitTarget.name} −1 ${quickExitTarget.unit}. Veja em Estoque → Histórico.`
+      );
+      setQuickExitTarget(null);
+      fetchInventoryData();
+    } catch (error: unknown) {
+      console.error("Erro na baixa rápida:", error);
+      toast.error(getErrorMessage(error, "Erro ao registrar baixa."));
+    } finally {
+      setQuickExiting(false);
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -408,15 +440,25 @@ export default function Inventory() {
                     <TableCell className="text-right">
                       <div className="inline-flex items-center gap-1">
                         <Button
+                          size="sm"
+                          onClick={() => setQuickExitTarget(item)}
+                          disabled={Number(item.quantity) <= 0}
+                          title="Baixa rápida de 1 unidade"
+                          className="h-8 px-2.5 gap-1"
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                          Baixa −1
+                        </Button>
+                        <Button
                           variant="outline"
                           size="sm"
                           onClick={() => openMovementModal(item, "saida")}
                           disabled={Number(item.quantity) <= 0}
-                          title="Registrar saída"
+                          title="Baixa com quantidade e observação"
                           className="h-8 px-2.5 gap-1"
                         >
-                          <Minus className="h-3.5 w-3.5" />
-                          <span className="hidden lg:inline">Saída</span>
+                          <span className="hidden lg:inline">Baixa qtd</span>
+                          <span className="lg:hidden">Qtd</span>
                         </Button>
                         <Button
                           variant="outline"
@@ -514,22 +556,30 @@ export default function Inventory() {
                   </div>
                 )}
 
-                <div className="flex items-center gap-2 pt-1 border-t">
+                <div className="flex flex-wrap items-center gap-2 pt-1 border-t">
+                  <Button
+                    size="sm"
+                    onClick={() => setQuickExitTarget(item)}
+                    disabled={Number(item.quantity) <= 0}
+                    className="flex-1 min-w-[7rem] h-9 gap-1"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                    Baixa −1
+                  </Button>
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() => openMovementModal(item, "saida")}
                     disabled={Number(item.quantity) <= 0}
-                    className="flex-1 h-8 gap-1"
+                    className="flex-1 min-w-[6rem] h-9 gap-1"
                   >
-                    <Minus className="h-3.5 w-3.5" />
-                    Saída
+                    Baixa qtd
                   </Button>
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() => openMovementModal(item, "entrada")}
-                    className="flex-1 h-8 gap-1"
+                    className="flex-1 min-w-[6rem] h-9 gap-1"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     Entrada
@@ -828,6 +878,43 @@ export default function Inventory() {
         initialType={movementInitialType}
         onSaved={fetchInventoryData}
       />
+
+      <AlertDialog
+        open={Boolean(quickExitTarget)}
+        onOpenChange={(open) => !open && setQuickExitTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Baixa rápida</AlertDialogTitle>
+            <AlertDialogDescription>
+              Registrar baixa de 1 {quickExitTarget?.unit} de "
+              {quickExitTarget?.name}"? Saldo:{" "}
+              {quickExitTarget
+                ? formatQuantity(quickExitTarget.quantity, quickExitTarget.unit)
+                : ""}{" "}
+              →{" "}
+              {quickExitTarget
+                ? formatQuantity(
+                    Math.max(0, Number(quickExitTarget.quantity) - 1),
+                    quickExitTarget.unit
+                  )
+                : ""}
+              . Fica registrado em Estoque → Histórico.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={quickExiting}>
+              Cancelar
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleQuickExit}
+              disabled={quickExiting}
+            >
+              {quickExiting ? "Registrando..." : "Confirmar baixa −1"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog
         open={Boolean(deleteTarget)}
