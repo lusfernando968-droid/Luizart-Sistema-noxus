@@ -109,21 +109,19 @@ export async function performGetProjectsToContinue(db: CrmDb) {
     .in("status", ["Projeto em Andamento", "Sessão Agendada"]);
   if (error) throw new Error(error.message);
   const { data: appts, error: aErr } = await db.from("appointments")
-    .select("id, client_id, journey_id, date, status");
+    .select("id, client_id, date, status");
   if (aErr) throw new Error(aErr.message);
 
   const items = [];
   for (const j of journeys || []) {
     if (j.playbook_data?.status === "Pausado") continue;
-    const mine = (appts || []).filter((a: any) =>
-      (a.journey_id && a.journey_id === j.id) || a.client_id === j.client_id);
+    const mine = (appts || []).filter((a: any) => a.client_id === j.client_id);
     const hasNext = mine.some((a: any) =>
       ["Agendado", "Oferecido", "Confirmado"].includes(a.status) && (a.date || "") >= today);
     if (hasNext) continue;
     const done = mine.filter((a: any) => a.status === "Concluído")
       .sort((x: any, y: any) => (y.date || "").localeCompare(x.date || ""));
-    const byJourney = done.filter((a: any) => a.journey_id === j.id);
-    const completed = byJourney.length > 0 ? byJourney.length : done.length;
+    const completed = done.length;
     const pd = j.playbook_data || {};
     const min = num(pd.sessionsMin) ?? num(pd.sessionCount);
     const max = num(pd.sessionsMax) ?? num(pd.sessionCount);
