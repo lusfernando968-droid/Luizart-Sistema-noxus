@@ -3,6 +3,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { List, ClipboardList, Activity, Info, Phone, AlertCircle, CheckCircle, Zap, FileText } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
+import { sessionRange, rangeLabel } from "@/lib/projectSessions";
 
 interface JourneyDetailsModalProps {
   open: boolean;
@@ -52,6 +53,11 @@ export function JourneyDetailsModal({ open, onOpenChange, journey, client, anamn
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold px-2 py-0.5 rounded bg-muted border text-muted-foreground">Jornada Enxuta (Bypass)</span>
                   </div>
+                  {rangeLabel(sessionRange(playbookData)) && (
+                    <p className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-primary/10 text-primary border border-primary/20 inline-block">
+                      Estimativa: {rangeLabel(sessionRange(playbookData))} sessões{playbookData.status === 'Pausado' ? ' · Pausado' : ''}
+                    </p>
+                  )}
                   <div className="pt-1">
                     <p className="text-[10px] text-muted-foreground uppercase font-semibold mb-1 flex items-center gap-1">
                       <FileText className="w-3 h-3 text-muted-foreground" /> Resumo do Projeto
@@ -76,9 +82,9 @@ export function JourneyDetailsModal({ open, onOpenChange, journey, client, anamn
                     </p>
                   </div>
                   <div>
-                    <p className="text-[10px] text-muted-foreground font-semibold uppercase">Sessões</p>
+                    <p className="text-[10px] text-muted-foreground font-semibold uppercase">Sessões (estimativa)</p>
                     <p className="text-sm font-medium text-foreground">
-                      {playbookData.sessionCount || 'Não definido'}
+                      {rangeLabel(sessionRange(playbookData)) || 'Não definido'}
                     </p>
                   </div>
                 </div>

@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/lib/supabase";
+import { sessionBadge, completedSessions } from "@/lib/projectSessions";
 import { toast } from "sonner";
 import { PlayCircle, MapPin, Ruler, Palette, User, ArrowRight, CheckCircle2, XCircle, Clock, CalendarClock, MessageCircle, Copy, Link as LinkIcon, Send, HeartPulse, Search, Star, Zap, FileText } from "lucide-react";
 
@@ -24,7 +25,7 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
 
   // Estados da Jornada Enxuta (Bypass)
   const [isLeanMode, setIsLeanMode] = useState(false);
-  const [leanStatus, setLeanStatus] = useState<"Projeto em Andamento" | "Concluído">("Projeto em Andamento");
+  const [leanStatus, setLeanStatus] = useState<"Projeto em Andamento" | "Pausado" | "Concluído">("Projeto em Andamento");
   const [leanSummary, setLeanSummary] = useState("");
 
   // Formulário - Etapa 1: Orçamento
@@ -42,6 +43,8 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
   const [sessionDate, setSessionDate] = useState("");
   const [sessionTime, setSessionTime] = useState("");
   const [sessionCount, setSessionCount] = useState("");
+  const [sessionsMin, setSessionsMin] = useState("");
+  const [sessionsMax, setSessionsMax] = useState("");
 
   const [clientAppointments, setClientAppointments] = useState<any[]>([]);
   const [loadingAppts, setLoadingAppts] = useState(false);
@@ -86,11 +89,19 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
           if (currentJ.playbook_data?.projectType) {
             setProjectType(currentJ.playbook_data.projectType);
           }
+          const pd = currentJ.playbook_data || {};
+          if (pd.sessionsMin != null) setSessionsMin(String(pd.sessionsMin));
+          if (pd.sessionsMax != null) setSessionsMax(String(pd.sessionsMax));
+          if (pd.sessionCount != null) setSessionCount(String(pd.sessionCount));
+          if (pd.estimatedHours != null) setEstimatedHours(String(pd.estimatedHours));
+          if (pd.tattooLocation) setTattooLocation(pd.tattooLocation);
+          if (pd.tattooSize) setTattooSize(pd.tattooSize);
+          if (pd.tattooStyle) setTattooStyle(pd.tattooStyle);
           const isLean = currentJ.playbook_data?.isLean || currentJ.playbook_data?.is_lean;
           if (isLean) {
             setIsLeanMode(true);
             setLeanSummary(currentJ.playbook_data?.projectSummary || client?.notes || "");
-            setLeanStatus(currentJ.status === "Concluído" ? "Concluído" : "Projeto em Andamento");
+            setLeanStatus(currentJ.status === "Concluído" ? "Concluído" : (currentJ.status === "Pausado" || pd.status === "Pausado") ? "Pausado" : "Projeto em Andamento");
           } else {
             setIsLeanMode(defaultLean || false);
             setLeanSummary(client?.notes || "");
@@ -159,7 +170,8 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
         toast.error("Selecione o tipo de projeto (Sessão Única ou Múltiplas Sessões).");
         return;
       }
-      const playbookLog = `[Playbook CRM - Onboarding]\nTipo: ${projectType === 'unica' ? 'Sessão Única' : 'Múltiplas Sessões'}\nHoras Estimadas: ${estimatedHours || "Não definido"}h\nSessões: ${sessionCount || "Não definido"}\nMétodo de Trabalho Enviado.\nFicha de Anamnese Enviada.\nData: ${new Date().toLocaleDateString()}\n------------------------`;
+      const rangeText = sessionsMin || sessionsMax ? `${sessionsMin || sessionsMax} a ${sessionsMax || sessionsMin}` : (sessionCount || "Não definido");
+      const playbookLog = `[Playbook CRM - Onboarding]\nTipo: ${projectType === 'unica' ? 'Sessão Única' : 'Múltiplas Sessões'}\nHoras Estimadas: ${estimatedHours || "Não definido"}h\nSessões (estimativa): ${rangeText}\nMétodo de Trabalho Enviado.\nFicha de Anamnese Enviada.\nData: ${new Date().toLocaleDateString()}\n------------------------`;
       
       const updatedNotes = client.notes ? `${playbookLog}\n\n${client.notes}` : playbookLog;
       const { error: clientError } = await supabase
@@ -175,7 +187,11 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
       }
 
       if (activeJourney) {
-        const newPlaybookData = { ...(activeJourney.playbook_data || {}), projectType };
+        const newPlaybookData = { ...(activeJourney.playbook_data || {}), projectType,
+          estimatedHours: estimatedHours ? Number(estimatedHours) : null,
+          sessionCount: sessionCount ? Number(sessionCount) : (sessionsMax ? Number(sessionsMax) : null),
+          sessionsMin: sessionsMin ? Number(sessionsMin) : (sessionsMax ? Number(sessionsMax) : null),
+          sessionsMax: sessionsMax ? Number(sessionsMax) : (sessionsMin ? Number(sessionsMin) : null) };
         await supabase
           .from("journeys")
           .update({ status: "Sessão Agendada", playbook_data: newPlaybookData })
@@ -235,16 +251,19 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
       if (clientError) throw clientError;
 
       // 2. Atualizar a jornada do cliente ou criar uma nova se não existir
+      const orcamentoData = { ...(activeJourney?.playbook_data || {}), tattooLocation, tattooSize, tattooStyle,
+        sessionsMin: sessionsMin ? Number(sessionsMin) : null,
+        sessionsMax: sessionsMax ? Number(sessionsMax) : null, updatedAt: new Date().toISOString() };
       if (activeJourney) {
         const { error: journeyError } = await supabase
           .from("journeys")
-          .update({ status: targetStatus })
+          .update({ status: targetStatus, playbook_data: orcamentoData })
           .eq("id", activeJourney.id);
         if (journeyError) console.log("Aviso ao atualizar jornada:", journeyError);
       } else {
         const { error: journeyError } = await supabase
           .from("journeys")
-          .insert([{ client_id: client.id, status: targetStatus }]);
+          .insert([{ client_id: client.id, status: targetStatus, playbook_data: orcamentoData }]);
         if (journeyError) console.log("Aviso ao criar jornada:", journeyError);
       }
 
@@ -276,11 +295,14 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
         ...(activeJourney?.playbook_data || {}),
         isLean: true,
         projectSummary: leanSummary,
+        sessionsMin: sessionsMin ? Number(sessionsMin) : null,
+        sessionsMax: sessionsMax ? Number(sessionsMax) : null,
+        sessionCount: sessionsMax ? Number(sessionsMax) : null,
         status: leanStatus,
         updatedAt: new Date().toISOString()
       };
 
-      const leanLog = leanSummary ? `[Jornada Enxuta - ${leanStatus === 'Concluído' ? 'Concluído' : 'Em Andamento'}]\n${leanSummary}\nAtualizado em: ${new Date().toLocaleDateString()}\n------------------------` : '';
+      const leanLog = leanSummary ? `[Jornada Enxuta - ${leanStatus}]\n${leanSummary}\nAtualizado em: ${new Date().toLocaleDateString()}\n------------------------` : '';
       const updatedNotes = leanLog ? (client.notes ? `${leanLog}\n\n${client.notes}` : leanLog) : client.notes;
 
       // 1. Atualizar o cliente
@@ -362,7 +384,7 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
           <div className="space-y-4 py-2 animate-in fade-in duration-200">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold text-foreground">Status do Projeto</Label>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={() => setLeanStatus("Projeto em Andamento")}
@@ -377,6 +399,18 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
 
                 <button
                   type="button"
+                  onClick={() => setLeanStatus("Pausado")}
+                  className={`h-11 px-3 rounded-lg border text-xs font-semibold transition-all ${
+                    leanStatus === "Pausado"
+                      ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                      : "bg-card text-muted-foreground hover:bg-muted/40 border-border"
+                  }`}
+                >
+                  Pausado
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setLeanStatus("Concluído")}
                   className={`h-11 px-3 rounded-lg border text-xs font-semibold transition-all ${
                     leanStatus === "Concluído"
@@ -387,6 +421,15 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
                   Concluído
                 </button>
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-foreground">Estimativa de sessões (de __ a __)</Label>
+              <div className="grid grid-cols-2 gap-2">
+                <Input type="number" min="0" inputMode="numeric" placeholder="Mín. ex: 5" value={sessionsMin} onChange={(e) => setSessionsMin(e.target.value)} className="h-10 text-sm" />
+                <Input type="number" min="0" inputMode="numeric" placeholder="Máx. ex: 6" value={sessionsMax} onChange={(e) => setSessionsMax(e.target.value)} className="h-10 text-sm" />
+              </div>
+              <p className="text-[11px] text-muted-foreground">Projeto fechado: mesmo número nos dois. Em aberto: faixa, ex. 6 a 15.</p>
             </div>
 
             <div className="space-y-1.5">
@@ -673,6 +716,14 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
             </div>
           </div>
 
+          <div className="space-y-1.5">
+            <Label className="text-xs font-semibold text-foreground">Estimativa de sessões (de __ a __)</Label>
+            <div className="grid grid-cols-2 gap-2">
+              <Input type="number" min="0" inputMode="numeric" placeholder="Mín. ex: 5" value={sessionsMin} onChange={(e) => setSessionsMin(e.target.value)} className="h-10 text-sm" />
+              <Input type="number" min="0" inputMode="numeric" placeholder="Máx. ex: 6" value={sessionsMax} onChange={(e) => setSessionsMax(e.target.value)} className="h-10 text-sm" />
+            </div>
+          </div>
+
           <div className="mt-4 pt-4 border-t space-y-3">
             <p className="text-sm font-semibold text-foreground">Mensagens Prontas (WhatsApp)</p>
             
@@ -692,7 +743,7 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
               <Button
                 variant="outline"
                 className="w-full justify-between h-auto p-3 bg-card hover:bg-accent/40 border-border text-left"
-                onClick={() => handleSendWhatsApp(estimatedHours && sessionCount ? `Para o seu projeto, estimo aproximadamente ${estimatedHours} horas de trabalho no total.\n\nPodemos dividir isso em ${sessionCount} sessões. O intervalo ideal entre elas é de 15 dias para a pele respirar.\nVamos agendar a primeira?` : `Para o seu projeto, vamos alinhando a quantidade de sessões e horas de trabalho com calma.\n\nO intervalo ideal entre sessões é de 15 dias para a pele respirar.\nVamos agendar a primeira?`)}
+                onClick={() => handleSendWhatsApp(estimatedHours && (sessionsMin || sessionCount) ? `Para o seu projeto, estimo aproximadamente ${estimatedHours} horas de trabalho no total.\n\nPodemos dividir isso em ${sessionsMin && sessionsMax && sessionsMin !== sessionsMax ? `${sessionsMin} a ${sessionsMax}` : (sessionCount || sessionsMax)} sessões. O intervalo ideal entre elas é de 15 dias para a pele respirar.\nVamos agendar a primeira?` : `Para o seu projeto, vamos alinhando a quantidade de sessões e horas de trabalho com calma.\n\nO intervalo ideal entre sessões é de 15 dias para a pele respirar.\nVamos agendar a primeira?`)}
               >
                 <div className="flex flex-col gap-1">
                   <span className="text-sm font-bold flex items-center gap-2"><Clock className="w-4 h-4 text-primary" /> 2. Tempo e Sessões</span>
@@ -851,6 +902,10 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
               Gerencie o andamento do projeto. Acompanhe os agendamentos já registrados.
             </p>
           </div>
+
+          {(() => { const b = sessionBadge(activeJourney?.playbook_data, completedSessions(clientAppointments, activeJourney)); return b ? (
+            <p className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-primary/10 text-primary border border-primary/20 inline-block">{b} sessões</p>
+          ) : null; })()}
 
           {/* Agendamentos existentes */}
           {loadingAppts ? (

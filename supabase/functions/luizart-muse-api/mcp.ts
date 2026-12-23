@@ -50,6 +50,7 @@ import {
   buildStrategySummary,
   type StudioDataset,
 } from "./reports.ts";
+import { performGetProjectsToContinue, performUpsertClientJourney, type CrmDb, type UpsertJourneyInput } from "./crm.ts";
 
 export interface McpToolDefinition {
   name: string;
@@ -71,6 +72,8 @@ export const WRITE_TOOLS = new Set([
   "checkout_appointment",
 ]);
 
+export const CRM_WRITE_TOOLS = new Set(["upsert_client_journey"]);
+
 export const FINANCE_WRITE_TOOLS = new Set(["add_transaction", "register_revenue"]);
 
 export const INVENTORY_WRITE_TOOLS = new Set([
@@ -82,6 +85,7 @@ export const INVENTORY_WRITE_TOOLS = new Set([
 
 function requiredScopeForTool(toolName: string): string | null {
   if (FINANCE_WRITE_TOOLS.has(toolName)) return "write:financas";
+  if (CRM_WRITE_TOOLS.has(toolName)) return "write:crm";
   if (INVENTORY_WRITE_TOOLS.has(toolName)) return "write:estoque";
   if (WRITE_TOOLS.has(toolName)) return "write:agenda_checkout";
   return null;
@@ -93,7 +97,7 @@ function hasRequiredScope(toolName: string, scopes: string[]): boolean {
   if (scopes.includes(required)) return true;
   // Compatibilidade: a chave atual do assistente tem write:agenda_checkout;
   // write:estoque é o escopo dedicado e pode ser adicionado na tela de tokens.
-  if (required === "write:estoque" && scopes.includes("write:agenda_checkout")) {
+  if ((required === "write:estoque" || required === "write:crm") && scopes.includes("write:agenda_checkout")) {
     return true;
   }
   return false;
@@ -674,6 +678,34 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: "upsert_client_journey",
+    description:
+      "CRM/playbook sem financeiro: cria ou atualiza cliente + jornada documentando orçamento/projeto (fase 1 dados, fase 2 ideia/local/tamanho/estilo, estimativa de sessões mín–máx, status incl. Pausado). Use no fluxo em que o Gabriel manda print/orçamento e o Muse pergunta e documenta.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        client_name: { type: "string", description: "Nome do cliente (obrigatório)." },
+        phone: { type: "string" }, instagram: { type: "string" },
+        status: { type: "string", enum: ["Orçamento", "Onboarding", "Sessão Agendada", "Projeto em Andamento", "Pausado", "Pós-Tatuagem", "Concluído"] },
+        project_summary: { type: "string" }, tattoo_idea: { type: "string" },
+        tattoo_location: { type: "string" }, tattoo_size: { type: "string" }, tattoo_style: { type: "string" },
+        project_type: { type: "string", enum: ["unica", "multipla"] },
+        estimated_hours: { type: "number" }, sessions_min: { type: "number" }, sessions_max: { type: "number" },
+        notes: { type: "string" },
+      },
+      required: ["client_name"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "get_projects_to_continue",
+    description:
+      "Lista projetos ativos sem próxima sessão marcada (concluídas vs estimativa mín–máx, dias desde a última) para o Gabriel trabalhar a venda da continuação.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: "get_courses_and_mentorship_summary",
     description:
       "Retorna resumo de cursos, turmas futuras, alunos, produção de conteúdo, mentorados ativos, tarefas pendentes e próximas reuniões (apenas primeiro nome).",
@@ -728,6 +760,7 @@ export interface McpExecutionContext {
   checkoutDb: CheckoutDatabaseAdapter;
   financasDb: FinancasDatabaseAdapter;
   estoqueDb: EstoqueDatabaseAdapter;
+  crmDb: CrmDb;
 }
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
@@ -816,6 +849,10 @@ async function executeTool(
       return performRegisterInventoryExit(ctx.estoqueDb, args as unknown as InventoryMovementInput);
     case "update_inventory_item":
       return performUpdateInventoryItem(ctx.estoqueDb, args as unknown as UpdateInventoryItemInput);
+    case "upsert_client_journey":
+      return performUpsertClientJourney(ctx.crmDb, args as unknown as UpsertJourneyInput);
+    case "get_projects_to_continue":
+      return performGetProjectsToContinue(ctx.crmDb);
     case "get_courses_and_mentorship_summary":
       return buildCoursesAndMentorshipSummary(await ctx.loadDataset(), { date: dateArg });
     case "get_strategy_summary":
@@ -869,6 +906,7 @@ export async function handleMcpJsonRpc(
             registerInventoryMovement: async () => ({}),
             updateInventoryItem: async () => ({}),
           },
+          crmDb: { from: () => { throw new Error("CRM indisponível neste contexto."); } },
           financasDb: {
             getFinanceWallets: async () => [],
             getFinanceCategories: async () => [],

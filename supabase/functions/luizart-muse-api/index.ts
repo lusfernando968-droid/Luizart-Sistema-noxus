@@ -98,6 +98,7 @@ interface SupabaseQueryChain {
   select(columns: string): SupabaseQueryChain;
   eq(column: string, value: unknown): SupabaseQueryChain;
   ilike(column: string, pattern: string): SupabaseQueryChain;
+  in(column: string, values: unknown[]): SupabaseQueryChain;
   not(column: string, operator: string, value: unknown): SupabaseQueryChain;
   order(column: string, options?: { ascending?: boolean }): SupabaseQueryChain;
   limit(count: number): SupabaseQueryChain;
@@ -830,6 +831,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         estoqueDb: createEstoqueAdapter(
           supabaseAdmin as unknown as SupabaseSchemaClient
         ),
+        crmDb: supabaseAdmin as unknown as SupabaseSchemaClient,
       });
       await writeAudit({
         keyId: keyRow.id,

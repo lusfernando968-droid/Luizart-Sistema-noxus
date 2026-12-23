@@ -31,6 +31,7 @@ import { supabase } from "@/lib/supabase";
 import { openWhatsApp } from "@/lib/whatsapp";
 import { formatCancellationSummary } from "@/lib/cancellations";
 import { formatCheckoutProductsWithTotal } from "@/lib/checkoutProducts";
+import { sessionBadge, completedSessions, projectsToContinue } from "@/lib/projectSessions";
 import html2pdf from "html2pdf.js";
 
 interface Client {
@@ -64,6 +65,7 @@ const JOURNEY_STAGES = [
   { id: "Onboarding", title: "Onboarding", icon: <ClipboardList className="w-4 h-4 text-blue-500/80" />, badgeBg: "bg-muted text-foreground", headerBg: "bg-card", description: "Ficha de anamnese e orientações." },
   { id: "Sessão Agendada", title: "Sessão Agendada", icon: <Calendar className="w-4 h-4 text-blue-500/80" />, badgeBg: "bg-muted text-foreground", headerBg: "bg-card", description: "Aguardando o dia da sessão. Lembretes e dicas pré-tattoo." },
   { id: "Projeto em Andamento", title: "Múltiplas Sessões", icon: <List className="w-4 h-4 text-blue-500/80" />, badgeBg: "bg-muted text-foreground", headerBg: "bg-card", description: "Projeto de múltiplas sessões em execução." },
+  { id: "Pausado", title: "Pausado", icon: <Clock className="w-4 h-4 text-blue-500/80" />, badgeBg: "bg-muted text-foreground", headerBg: "bg-card", description: "Projeto pausado, aguardando retomada." },
   { id: "Pós-Tatuagem", title: "Pós-Tatuagem", icon: <HeartPulse className="w-4 h-4 text-blue-500/80" />, badgeBg: "bg-muted text-foreground", headerBg: "bg-card", description: "Acompanhamento da cicatrização (7-15 dias)." },
   { id: "Concluído", title: "Concluído", icon: <CheckCircle className="w-4 h-4 text-blue-500/80" />, badgeBg: "bg-muted text-foreground", headerBg: "bg-card", description: "Processo finalizado com sucesso." }
 ];
@@ -2281,6 +2283,28 @@ const Clients = () => {
           </div>
 
           {/* VISUALIZAÇÃO 1: KANBAN */}
+          {(() => { const cont = projectsToContinue(journeys, appointments); return cont.length > 0 ? (
+            <div className="bg-card border rounded-2xl p-3 mb-4">
+              <h3 className="font-bold text-sm text-foreground mb-1">Continuar projeto ({cont.length})</h3>
+              <p className="text-[11px] text-muted-foreground mb-2">Projeto ativo sem próxima sessão marcada — lista pra trabalhar a venda da continuação.</p>
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {cont.map(({ journey, badge, daysSinceLast }) => (
+                  <div key={journey.id} className="flex flex-wrap items-center gap-2 border rounded-xl px-3 py-2 bg-muted/20">
+                    <span className="font-bold text-xs text-foreground min-w-0 truncate">{journey.client?.name || "Cliente"}</span>
+                    {badge && <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20">{badge} sessões</span>}
+                    <span className="text-[11px] text-muted-foreground">{daysSinceLast == null ? "sem sessão concluída" : `última há ${daysSinceLast}d`}</span>
+                    {journey.client?.phone && journey.client.phone !== "Não informado" && (
+                      <a href={`https://wa.me/55${journey.client.phone.replace(/\D/g, '')}`} target="_blank" rel="noreferrer"
+                        className="ml-auto flex items-center gap-1 px-2 py-1 rounded font-medium text-[10px] text-muted-foreground hover:text-foreground border bg-background/50">
+                        <MessageCircle className="w-3 h-3" /> WhatsApp
+                      </a>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null; })()}
+
           {journeyView === "kanban" && (
             <div>
               {/* Indicador de Swipe para Mobile */}
@@ -2388,6 +2412,10 @@ const Clients = () => {
                                     </span>
                                   )}
                                 </div>
+
+                                {(() => { const b = sessionBadge(journey.playbook_data, completedSessions(appointments, journey)); return b ? (
+                                  <p className="text-[10px] font-bold px-2 py-1 rounded-md bg-primary/10 text-primary border border-primary/20 inline-block">{b} sessões</p>
+                                ) : null; })()}
 
                                 {journey.playbook_data?.projectSummary && (
                                   <p className="text-[11px] text-muted-foreground line-clamp-2 bg-muted/30 p-2 rounded-lg border border-border/40 text-left">
