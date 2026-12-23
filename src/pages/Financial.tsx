@@ -16,7 +16,8 @@ import { FiscalShieldCard } from "@/components/financial/FiscalShieldCard";
 import { ReceiptGeneratorModal } from "@/components/financial/ReceiptGeneratorModal";
 import { TaxReportModal } from "@/components/financial/TaxReportModal";
 import { FinancialRegistry } from "@/components/financial/FinancialRegistry";
-import { FileSpreadsheet, LineChart, Tag } from "lucide-react";
+import { CardReceivablesTab } from "@/components/financial/CardReceivablesTab";
+import { FileSpreadsheet, LineChart, Tag, CreditCard } from "lucide-react";
 import { ALL_FINANCIAL_CATEGORIES, FinancialCategory, resolveFinancialCategory, getFinancialCategoryLabel } from "@/lib/financialCategories";
 
 interface Transaction {
@@ -240,7 +241,7 @@ const Financial = () => {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-        <TabsList className="bg-muted p-1 grid w-full grid-cols-2 sm:inline-flex sm:w-auto">
+        <TabsList className="bg-muted p-1 grid w-full grid-cols-3 sm:inline-flex sm:w-auto">
           <TabsTrigger value="fluxo" className="rounded-sm flex items-center justify-center gap-2 text-xs font-semibold px-3 sm:px-4">
             <LineChart className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">Fluxo de Caixa</span>
@@ -248,6 +249,10 @@ const Financial = () => {
           <TabsTrigger value="registro" className="rounded-sm flex items-center justify-center gap-2 text-xs font-semibold px-3 sm:px-4">
             <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">Registros & Métricas</span>
+          </TabsTrigger>
+          <TabsTrigger value="recebiveis" className="rounded-sm flex items-center justify-center gap-2 text-xs font-semibold px-3 sm:px-4">
+            <CreditCard className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Recebíveis Cartão</span>
           </TabsTrigger>
         </TabsList>
         
@@ -512,6 +517,10 @@ const Financial = () => {
 
       <TabsContent value="registro" className="m-0">
         <FinancialRegistry transactions={transactions} />
+      </TabsContent>
+
+      <TabsContent value="recebiveis" className="m-0">
+        <CardReceivablesTab />
       </TabsContent>
       </Tabs>
 

@@ -109,6 +109,9 @@ export interface CheckoutDatabaseAdapter {
   >;
   updateInventoryQuantity(itemId: string, quantity: number, updatedAt: string): Promise<void>;
   insertInventoryMovement(fields: Record<string, unknown>): Promise<void>;
+  insertCardReceivables?(rows: Array<Record<string, unknown>>): Promise<void>;
+  listCardReceivables?(): Promise<Array<Record<string, unknown>>>;
+  settleDueCardReceivables?(today: string): Promise<number>;
 }
 
 /**
@@ -334,6 +337,12 @@ export interface UpdateStatusInput {
   cancelled_by?: "cliente" | "estudio";
   cancellation_reason?: string;
   cancellation_notes?: string;
+  // Cartão de crédito: bruto da maquininha, líquido que cai
+  // (padrão = received_value), parcelas e data prevista (padrão D+30).
+  card_gross_amount?: number;
+  card_net_amount?: number;
+  card_installments?: number;
+  card_expected_date?: string;
 }
 
 export async function performUpdateAppointmentStatus(
@@ -1121,6 +1130,7 @@ export async function performCheckoutAppointment(
   );
 
   const financialEntriesCreated: string[] = [];
+  let cardReceivable: Record<string, unknown> | null = null;
 
   // 1. Process additional products (financial + stock + movements)
   if (resolvedProducts.length > 0) {
@@ -1197,17 +1207,69 @@ export async function performCheckoutAppointment(
     const isMentoria =
       clientFullName.toLowerCase().includes("mentoria") ||
       String(appt.type || "").toLowerCase().includes("mentoria");
+    const cardNet =
+      paymentMethod === "Cartão de Crédito"
+        ? Number(input.card_net_amount !== undefined ? input.card_net_amount : sessionValue)
+        : 0;
     const sessionFinId = await db.insertFinancialTransaction({
       description: `Sessão de Tattoo - ${clientFullName} (${paymentMethod})`,
       type: "entrada",
       value: sessionValue,
       date: todayBrt,
-      status: "Pago",
+      status: cardNet > 0 && cardNet >= sessionValue ? "A receber" : "Pago",
       category: isMentoria ? "mentoria" : "tatuagem",
       drive_link: safeDriveLink,
       appointment_id: appt.id,
     });
     if (sessionFinId) financialEntriesCreated.push(sessionFinId);
+
+    // Recebível de cartão: bruto/taxa/líquido + data prevista.
+    // Baixa futura só muda status — nunca nova entrada financeira.
+    if (cardNet > 0 && db.insertCardReceivables) {
+      const cardGross = Number(
+        input.card_gross_amount !== undefined ? input.card_gross_amount : cardNet
+      );
+      if (!Number.isFinite(cardGross) || cardGross < cardNet) {
+        throw new Error("card_gross_amount deve ser maior ou igual ao líquido do cartão.");
+      }
+      const installments = Math.max(
+        1, Math.min(24, Math.floor(input.card_installments || 1))
+      );
+      const firstExpected =
+        input.card_expected_date && /^\d{4}-\d{2}-\d{2}$/.test(input.card_expected_date)
+          ? input.card_expected_date
+          : addDaysISODate(todayBrt, 30);
+      const rows = Array.from({ length: installments }, (_, i) => {
+        const gPart = Math.round((cardGross / installments) * 100) / 100;
+        const nPart = Math.round((cardNet / installments) * 100) / 100;
+        const last = i === installments - 1;
+        const g = last ? Math.round((cardGross - gPart * (installments - 1)) * 100) / 100 : gPart;
+        const n = last ? Math.round((cardNet - nPart * (installments - 1)) * 100) / 100 : nPart;
+        return {
+          appointment_id: appt.id,
+          client_id: appt.client_id,
+          client_name: clientFullName,
+          gross_amount: g,
+          fee_amount: Math.round((g - n) * 100) / 100,
+          net_amount: n,
+          installments,
+          installment_number: i + 1,
+          sale_date: todayBrt,
+          expected_date: addDaysISODate(firstExpected, i * 30),
+          status: "pendente",
+          financial_transaction_id: sessionFinId,
+          note: "Checkout cartão de crédito",
+        };
+      });
+      await db.insertCardReceivables(rows);
+      cardReceivable = {
+        gross_amount: cardGross,
+        fee_amount: Math.round((cardGross - cardNet) * 100) / 100,
+        net_amount: cardNet,
+        installments,
+        expected_date: firstExpected,
+      };
+    }
   }
 
   // 4. Deduct barter balance if Permuta
@@ -1263,5 +1325,41 @@ export async function performCheckoutAppointment(
     drive_link_saved: Boolean(safeDriveLink),
     drive_link: safeDriveLink || null,
     financial_entries_created_count: financialEntriesCreated.length,
+    card_receivable: cardReceivable,
+  };
+}
+
+function addDaysISODate(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().split("T")[0];
+}
+
+export async function performGetCardReceivables(db: CheckoutDatabaseAdapter) {
+  if (!db.listCardReceivables) return { ok: true, total_pending: 0, receivables: [] };
+  // Baixa automática dos vencidos antes de listar.
+  if (db.settleDueCardReceivables) {
+    await db.settleDueCardReceivables(getBrazilDateParts(new Date()).today).catch(() => 0);
+  }
+  const rows = await db.listCardReceivables();
+  const pending = rows.filter((r) => r.status === "pendente");
+  return {
+    ok: true,
+    total_pending: pending.length,
+    total_pending_net: Number(
+      pending.reduce((acc, r) => acc + Number(r.net_amount || 0), 0).toFixed(2)
+    ),
+    receivables: rows.map((r) => ({
+      client_first_name: String(r.client_name || "Cliente").trim().split(/\s+/)[0],
+      gross_amount: Number(r.gross_amount || 0),
+      fee_amount: Number(r.fee_amount || 0),
+      net_amount: Number(r.net_amount || 0),
+      installments: Number(r.installments || 1),
+      installment_number: Number(r.installment_number || 1),
+      sale_date: r.sale_date,
+      expected_date: r.expected_date,
+      received_date: r.received_date || null,
+      status: r.status,
+    })),
   };
 }

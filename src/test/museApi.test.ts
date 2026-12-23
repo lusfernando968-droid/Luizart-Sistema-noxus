@@ -1153,7 +1153,7 @@ describe("MCP protocol & scope isolation", () => {
       async () => dataset
     );
     const tools = (listRes.body as { result: { tools: Array<{ name: string }> } }).result.tools;
-    expect(tools.length).toBe(16);
+    expect(tools.length).toBe(26);
     expect(tools.map((t) => t.name)).toContain("create_appointment");
     expect(tools.map((t) => t.name)).toContain("update_appointment_value");
     expect(tools.map((t) => t.name)).toContain("set_client_fixed_value");

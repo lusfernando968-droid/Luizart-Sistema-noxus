@@ -60,6 +60,8 @@ import {
   formatBRL,
   redeemClientCredit,
 } from "@/lib/clientCredits";
+import { createCardReceivables, todayISO } from "@/lib/cardReceivables";
+import { CardCheckoutFields, defaultCardCheckoutData } from "@/components/financial/CardCheckoutFields";
 
 const DAYS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
@@ -142,6 +144,7 @@ const Agenda = () => {
     status: 'Recebido',
     value: 0,
     paymentMethod: 'Pix',
+    ...defaultCardCheckoutData(),
     driveLink: '',
     barterDescription: '',
     cancelledBy: "" as CancelledBy | "",
@@ -885,6 +888,7 @@ const Agenda = () => {
             status: clientObj?.is_barter ? 'Permuta' : 'Recebido',
             value: remainingForm,
             paymentMethod: 'Pix',
+    ...defaultCardCheckoutData(),
             driveLink: '',
             barterDescription: clientObj?.barter_description || ''
           });
@@ -978,6 +982,7 @@ const Agenda = () => {
       status: matchedClient?.is_barter ? 'Permuta' : 'Recebido',
       value: remaining,
       paymentMethod: 'Pix',
+    ...defaultCardCheckoutData(),
       driveLink: '',
       barterDescription: matchedClient?.barter_description || '',
       cancelledBy: appt.cancelled_by || "",
@@ -1073,17 +1078,31 @@ const Agenda = () => {
         const isMentoriaCheckout =
           String(selectedCheckout.client_name || "").toLowerCase().includes("mentoria") ||
           String((selectedCheckout as any).style || "").toLowerCase().includes("mentoria");
-        const { error: finError } = await supabase.from('financial_transactions').insert([{
+        const { data: finRow, error: finError } = await supabase.from('financial_transactions').insert([{
           description: `Sessão de Tattoo - ${selectedCheckout.client_name}`,
           type: "entrada",
           value: checkoutData.value,
           date: new Date().toISOString().split("T")[0],
-          status: "Pago",
+          status: checkoutData.paymentMethod === 'Cartão de Crédito' ? "A receber" : "Pago",
           category: isMentoriaCheckout ? "mentoria" : "tatuagem",
           drive_link: checkoutData.driveLink,
           appointment_id: selectedCheckout.id
-        }]);
+        }]).select('id').maybeSingle();
         if (finError) console.error("Error inserting financial transaction:", finError);
+        if (!finError && checkoutData.paymentMethod === 'Cartão de Crédito' && Number(checkoutData.value) > 0) {
+          await createCardReceivables({
+            appointmentId: selectedCheckout.id,
+            clientId: selectedCheckout.client_id || null,
+            clientName: selectedCheckout.client_name || "Cliente",
+            grossAmount: checkoutData.cardGross || Number(checkoutData.value),
+            netAmount: Number(checkoutData.value),
+            installments: checkoutData.cardInstallments,
+            saleDate: todayISO(),
+            expectedDate: checkoutData.cardExpectedDate,
+            financialTransactionId: finRow?.id || null,
+            note: "Checkout cartão de crédito",
+          });
+        }
       }
 
       // 3. Se for "Permuta", abater no saldo de permuta do cliente
@@ -2300,6 +2319,14 @@ const Agenda = () => {
                     </SelectContent>
                   </Select>
                 </div>
+
+                {checkoutData.paymentMethod === 'Cartão de Crédito' && (
+                  <CardCheckoutFields
+                    value={checkoutData}
+                    netAmount={Number(checkoutData.value || 0)}
+                    onChange={(next) => setCheckoutData(prev => ({ ...prev, ...next }))}
+                  />
+                )}
 
                 <div className="space-y-2">
                   <Label className="flex items-center gap-1.5 text-xs">

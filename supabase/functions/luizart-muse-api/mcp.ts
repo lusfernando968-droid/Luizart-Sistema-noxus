@@ -4,6 +4,7 @@ import {
   performCheckoutAppointment,
   performCreateAppointment,
   performGetClientsCredit,
+  performGetCardReceivables,
   performGetClientsPricing,
   performSetClientFixedValue,
   performUpdateAppointmentStatus,
@@ -259,6 +260,22 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         barter_description: {
           type: "string",
           description: "Descrição do serviço da permuta quando checkout_status='Permuta'.",
+        },
+        card_gross_amount: {
+          type: "number",
+          description: "Cartão de crédito: valor bruto passado na maquininha (ex.: 155.75). Cria recebível com taxa = bruto - líquido.",
+        },
+        card_net_amount: {
+          type: "number",
+          description: "Cartão de crédito: líquido que cai na conta (padrão = received_value; use menor em pagamento dividido Pix+cartão).",
+        },
+        card_installments: {
+          type: "number",
+          description: "Cartão de crédito: número de parcelas (padrão 1, previsto a cada 30 dias).",
+        },
+        card_expected_date: {
+          type: "string",
+          description: "Cartão de crédito: data prevista da primeira queda YYYY-MM-DD (padrão D+30).",
         },
         products: {
           type: "array",
@@ -719,6 +736,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: "get_card_receivables",
+    description:
+      "Lista recebíveis de cartão de crédito (bruto, taxa, líquido, data prevista, status), com baixa automática dos vencidos. A baixa não cria entrada financeira nova — a receita já entrou na venda.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: "get_courses_and_mentorship_summary",
     description:
       "Retorna resumo de cursos, turmas futuras, alunos, produção de conteúdo, mentorados ativos, tarefas pendentes e próximas reuniões (apenas primeiro nome).",
@@ -866,6 +890,8 @@ async function executeTool(
       return performUpsertClientJourney(ctx.crmDb, args as unknown as UpsertJourneyInput);
     case "get_projects_to_continue":
       return performGetProjectsToContinue(ctx.crmDb);
+    case "get_card_receivables":
+      return performGetCardReceivables(ctx.checkoutDb);
     case "get_inactive_clients":
       return performGetInactiveClients(ctx.crmDb, args as { days?: number });
     case "get_courses_and_mentorship_summary":

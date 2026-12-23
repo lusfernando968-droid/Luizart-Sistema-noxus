@@ -289,6 +289,28 @@ function createCheckoutAdapter(supabaseAdmin: SupabaseSchemaClient): CheckoutDat
       }));
     },
 
+    async insertCardReceivables(rows: Array<Record<string, unknown>>) {
+      const { error } = await supabaseAdmin.from("card_receivables").insert(rows);
+      if (error) throw new Error(error.message);
+    },
+
+    async listCardReceivables() {
+      const { data, error } = await supabaseAdmin
+        .from("card_receivables")
+        .select("client_name, gross_amount, fee_amount, net_amount, installments, installment_number, sale_date, expected_date, received_date, status")
+        .order("expected_date", { ascending: true });
+      if (error) throw new Error(error.message);
+      return (data as Array<Record<string, unknown>>) || [];
+    },
+
+    async settleDueCardReceivables(today: string) {
+      const { data, error } = await supabaseAdmin.rpc("card_receivables_settle_due", {
+        p_today: today,
+      });
+      if (error) throw new Error(error.message);
+      return Number(data) || 0;
+    },
+
     async updateInventoryQuantity(itemId: string, quantity: number, updatedAt: string) {
       const { error } = await supabaseAdmin
         .from("inventory_items")
