@@ -31,7 +31,7 @@ import { supabase } from "@/lib/supabase";
 import { openWhatsApp } from "@/lib/whatsapp";
 import { formatCancellationSummary } from "@/lib/cancellations";
 import { formatCheckoutProductsWithTotal } from "@/lib/checkoutProducts";
-import { sessionBadge, completedSessions, projectsToContinue } from "@/lib/projectSessions";
+import { sessionBadge, completedSessions, projectsToContinue, inactiveClients } from "@/lib/projectSessions";
 import html2pdf from "html2pdf.js";
 
 interface Client {
@@ -140,6 +140,7 @@ const Clients = () => {
   const [journeySearch, setJourneySearch] = useState("");
   const [journeyStageFilter, setJourneyStageFilter] = useState("all");
   const [journeyTypeFilter, setJourneyTypeFilter] = useState("all");
+  const [inactiveDays, setInactiveDays] = useState(100);
 
   // States do Modal de Decisão do Cliente
   const [decisionModalOpen, setDecisionModalOpen] = useState(false);
@@ -2304,6 +2305,44 @@ const Clients = () => {
               </div>
             </div>
           ) : null; })()}
+
+          {(() => {
+            const counts = [30, 60, 100].map(d => ({ d, n: inactiveClients(clients, appointments, d).length }));
+            const inativos = inactiveClients(clients, appointments, inactiveDays);
+            return (
+            <div className="bg-card border rounded-2xl p-3 mb-4">
+              <h3 className="font-bold text-sm text-foreground mb-1">Clientes inativos — reativar ({inativos.length})</h3>
+              <p className="text-[11px] text-muted-foreground mb-2">Sem sessão concluída há X dias e sem próxima marcada — lista pra chamar de volta (ex.: um café no estúdio).</p>
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {counts.map(({ d, n }) => (
+                  <button key={d} type="button" onClick={() => setInactiveDays(d)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all ${inactiveDays === d ? "bg-primary text-primary-foreground border-primary" : "bg-muted/30 text-muted-foreground hover:text-foreground"}`}>
+                    {d} dias ({n})
+                  </button>
+                ))}
+              </div>
+              {inativos.length === 0 ? (
+                <p className="text-[11px] text-muted-foreground">Nenhum cliente inativo há {inactiveDays}+ dias.</p>
+              ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {inativos.map(({ client, completed, lastDate, daysSinceLast }) => (
+                  <div key={client.id} className="flex flex-wrap items-center gap-2 border rounded-xl px-3 py-2 bg-muted/20">
+                    <span className="font-bold text-xs text-foreground min-w-0 truncate">{client.name}</span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20">{daysSinceLast}d sem vir</span>
+                    <span className="text-[11px] text-muted-foreground">última {new Date(`${lastDate}T12:00:00`).toLocaleDateString("pt-BR")} · {completed} {completed === 1 ? "sessão" : "sessões"}</span>
+                    {client.phone && client.phone !== "Não informado" && (
+                      <a href={`https://wa.me/55${client.phone.replace(/\D/g, '')}?text=${encodeURIComponent(`Oi ${(client.name || "").split(" ")[0]}! Faz um tempo que a gente não se vê por aqui. Passa no estúdio tomar um café comigo qualquer dia desses? Quero saber como tá tua tattoo e o que tu tá pensando pra próxima.`)}`} target="_blank" rel="noreferrer"
+                        className="ml-auto flex items-center gap-1 px-2 py-1 rounded font-medium text-[10px] text-muted-foreground hover:text-foreground border bg-background/50">
+                        <MessageCircle className="w-3 h-3" /> Chamar pro café
+                      </a>
+                    )}
+                  </div>
+                ))}
+              </div>
+              )}
+            </div>
+            );
+          })()}
 
           {journeyView === "kanban" && (
             <div>

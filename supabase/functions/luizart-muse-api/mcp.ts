@@ -50,7 +50,7 @@ import {
   buildStrategySummary,
   type StudioDataset,
 } from "./reports.ts";
-import { performGetProjectsToContinue, performUpsertClientJourney, type CrmDb, type UpsertJourneyInput } from "./crm.ts";
+import { performGetInactiveClients, performGetProjectsToContinue, performUpsertClientJourney, type CrmDb, type UpsertJourneyInput } from "./crm.ts";
 
 export interface McpToolDefinition {
   name: string;
@@ -706,6 +706,19 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: "get_inactive_clients",
+    description:
+      "Lista clientes inativos há pelo menos X dias desde a última sessão concluída, sem próxima sessão marcada (mais inativos primeiro), para reativar — ex.: chamar pra um café no estúdio. Alunos de mentoria e quem nunca concluiu sessão ficam fora. days padrão 100 (use 30/60/100).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        days: { type: "number", description: "Dias mínimos desde a última sessão concluída (padrão 100)." },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: "get_courses_and_mentorship_summary",
     description:
       "Retorna resumo de cursos, turmas futuras, alunos, produção de conteúdo, mentorados ativos, tarefas pendentes e próximas reuniões (apenas primeiro nome).",
@@ -853,6 +866,8 @@ async function executeTool(
       return performUpsertClientJourney(ctx.crmDb, args as unknown as UpsertJourneyInput);
     case "get_projects_to_continue":
       return performGetProjectsToContinue(ctx.crmDb);
+    case "get_inactive_clients":
+      return performGetInactiveClients(ctx.crmDb, args as { days?: number });
     case "get_courses_and_mentorship_summary":
       return buildCoursesAndMentorshipSummary(await ctx.loadDataset(), { date: dateArg });
     case "get_strategy_summary":

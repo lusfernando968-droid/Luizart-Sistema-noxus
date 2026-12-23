@@ -141,3 +141,44 @@ export async function performGetProjectsToContinue(db: CrmDb) {
   items.sort((a, b) => (b.days_since_last ?? 9999) - (a.days_since_last ?? 9999));
   return { ok: true, total: items.length, projects: items };
 }
+
+/**
+ * Clientes inativos há pelo menos `days` dias desde a última sessão concluída,
+ * sem próxima marcada — lista pra reativar (ex.: chamar pra um café no estúdio).
+ * Alunos de mentoria e quem nunca concluiu sessão ficam fora.
+ */
+export async function performGetInactiveClients(db: CrmDb, input: { days?: number } = {}) {
+  const raw = Number(input?.days);
+  const days = Number.isFinite(raw) && raw > 0 ? Math.min(3650, Math.floor(raw)) : 100;
+  const today = new Date().toISOString().slice(0, 10);
+  const { data: clients, error } = await db.from("clientes")
+    .select("id, name, phone, is_student");
+  if (error) throw new Error(error.message);
+  const { data: appts, error: aErr } = await db.from("appointments")
+    .select("id, client_id, date, status");
+  if (aErr) throw new Error(aErr.message);
+
+  const items = [];
+  for (const c of clients || []) {
+    if (c.is_student) continue;
+    const mine = (appts || []).filter((a: any) => a.client_id === c.id);
+    const hasNext = mine.some((a: any) =>
+      ["Agendado", "Oferecido", "Confirmado"].includes(a.status) && (a.date || "") >= today);
+    if (hasNext) continue;
+    const done = mine.filter((a: any) => a.status === "Concluído" && a.date)
+      .sort((x: any, y: any) => (y.date || "").localeCompare(x.date || ""));
+    if (done.length === 0) continue;
+    const last = done[0].date;
+    const daysSince = Math.max(0, Math.floor((Date.parse(today) - Date.parse(last)) / 86400000));
+    if (daysSince < days) continue;
+    items.push({
+      client_name: c.name || "Cliente",
+      phone: c.phone || null,
+      last_session_date: last,
+      days_since_last: daysSince,
+      completed_sessions: done.length,
+    });
+  }
+  items.sort((a, b) => b.days_since_last - a.days_since_last);
+  return { ok: true, days, total: items.length, clients: items };
+}

@@ -77,3 +77,36 @@ export function projectsToContinue(journeys: any[], appointments: any[], today =
   }
   return items.sort((a, b) => (b.daysSinceLast ?? 9999) - (a.daysSinceLast ?? 9999));
 }
+
+export interface InactiveItem {
+  client: any;
+  completed: number;
+  lastDate: string;
+  daysSinceLast: number;
+}
+
+/**
+ * Clientes inativos há pelo menos `days` dias desde a última sessão concluída,
+ * sem próxima sessão marcada (Agendado/Oferecido/Confirmado futuro).
+ * Alunos de mentoria ficam fora; quem nunca concluiu sessão também (não é inativo, é novo).
+ * Mais inativos primeiro — lista pra reativar (ex.: chamar pra um café no estúdio).
+ */
+export function inactiveClients(clients: any[], appointments: any[], days: number, today = new Date()): InactiveItem[] {
+  const todayStr = today.toISOString().slice(0, 10);
+  const items: InactiveItem[] = [];
+  for (const client of clients || []) {
+    if (client.is_student) continue;
+    const mine = (appointments || []).filter(a => a.client_id === client.id);
+    const hasNext = mine.some(a =>
+      ["Agendado", "Oferecido", "Confirmado"].includes(a.status) && (a.date || "") >= todayStr);
+    if (hasNext) continue;
+    const done = mine.filter(a => a.status === "Concluído" && a.date)
+      .sort((x, y) => (y.date || "").localeCompare(x.date || ""));
+    if (done.length === 0) continue;
+    const lastDate = done[0].date;
+    const daysSinceLast = Math.max(0, Math.floor((Date.parse(todayStr) - Date.parse(lastDate)) / 86400000));
+    if (daysSinceLast < days) continue;
+    items.push({ client, completed: done.length, lastDate, daysSinceLast });
+  }
+  return items.sort((a, b) => b.daysSinceLast - a.daysSinceLast);
+}
