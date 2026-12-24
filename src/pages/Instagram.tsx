@@ -254,18 +254,19 @@ export default function Instagram() {
             <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
               <li>
                 Em <span className="font-medium text-foreground">developers.facebook.com</span>,
-                crie um app do tipo Business com o caso de uso do Instagram.
+                abra o app <span className="font-medium text-foreground">Noxus Luizart</span> →
+                Casos de uso → Personalizar →{" "}
+                <span className="font-medium text-foreground">Configuração da API com login unificado</span>.
               </li>
               <li>
-                No app, abra <span className="font-medium text-foreground">Instagram → API setup with Instagram login</span> e
-                adicione a conta @luizzz.art como Instagram Tester.
+                No passo <span className="font-medium text-foreground">Gerar tokens de acesso</span>,
+                clique em <span className="font-medium text-foreground">Gerar token</span> na linha da
+                conta luizzz.art e copie o token.
               </li>
               <li>
-                Gere o token com as permissões{" "}
-                <span className="font-medium text-foreground">instagram_business_basic</span> e{" "}
-                <span className="font-medium text-foreground">instagram_business_manage_insights</span>.
+                Cole o token aqui. É um token de usuário do sistema, sem expiração: fica guardado
+                só no servidor e nunca aparece nesta tela.
               </li>
-              <li>Cole o token aqui. Ele fica guardado só no servidor e renova sozinho.</li>
             </ol>
             <div className="space-y-2">
               <Label htmlFor="ig-token">Token do Instagram</Label>
@@ -273,7 +274,7 @@ export default function Instagram() {
                 id="ig-token"
                 type="password"
                 autoComplete="off"
-                placeholder="IGAA..."
+                placeholder="Cole o token gerado na Meta"
                 value={tokenInput}
                 onChange={(e) => setTokenInput(e.target.value)}
               />
@@ -315,8 +316,8 @@ export default function Instagram() {
             Atualizado em {formatDateBR(dashboard.fetchedAt)}
             {dashboard.fromCache ? " (cache do dia)" : ""}
             {dashboard.tokenExpiresAt
-              ? ` · token válido até ${formatDateBR(dashboard.tokenExpiresAt)} (renova sozinho)`
-              : ""}
+              ? ` · token válido até ${formatDateBR(dashboard.tokenExpiresAt)}`
+              : " · token sem expiração"}
             {dashboard.metrics.netFollowers !== null
               ? ` · saldo de seguidores no período: ${dashboard.metrics.netFollowers >= 0 ? "+" : ""}${formatCount(dashboard.metrics.netFollowers)}`
               : ""}

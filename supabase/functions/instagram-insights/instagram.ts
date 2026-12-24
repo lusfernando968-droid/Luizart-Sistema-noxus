@@ -3,8 +3,13 @@
 // pelos testes em src/test/instagram.test.ts — mesmo padrão de privacy.ts /
 // security.ts da função luizart-muse-api.
 //
-// Fonte de dados: Instagram API with Instagram Login (graph.instagram.com),
-// permissões instagram_business_basic + instagram_business_manage_insights.
+// Fonte de dados: Instagram API com login unificado (Facebook Login for
+// Business, graph.facebook.com), token de usuário do sistema (SUAT, sem
+// expiração) do app "Noxus Luizart". Permissões da configuração:
+// instagram_basic, instagram_manage_messages, instagram_manage_comments,
+// instagram_content_publish (+ ads). Insights de conta/mídia exigem
+// instagram_manage_insights, que NÃO está na configuração atual: sem ela
+// as métricas ficam null ("Indisponível") e perfil/mídia funcionam.
 // Métricas antigas (impressions, plays, profile_views) foram aposentadas
 // pela Meta: quando a API não devolve um dado, ele fica `null` aqui e a tela
 // mostra "Indisponível" — nunca zero inventado.
@@ -121,7 +126,7 @@ function asString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-/** Perfil retornado por GET graph.instagram.com/me. */
+/** Perfil retornado por GET graph.facebook.com/{ig-user-id}. */
 export function parseProfile(raw: unknown): InstagramProfile | null {
   const data = asRecord(raw);
   if (!data) return null;
@@ -291,59 +296,73 @@ export function sortTopMedia(items: InstagramTopMedia[]): InstagramTopMedia[] {
 }
 
 // ---------------------------------------------------------------------------
-// Token long-lived (60 dias)
+// Token de usuário do sistema (SUAT): sem expiração, sem refresh.
+// token_expires_at fica null no banco; se a Meta revogar, reconectar.
 // ---------------------------------------------------------------------------
 
-export const TOKEN_LIFETIME_DAYS = 60;
-export const TOKEN_REFRESH_WINDOW_DAYS = 10;
-export const TOKEN_STALE_REFRESH_DAYS = 7;
-
-export function estimateTokenExpiry(from: Date): Date {
-  return new Date(from.getTime() + TOKEN_LIFETIME_DAYS * 24 * 60 * 60 * 1000);
-}
-
-export function tokenDaysLeft(expiresAt: string | null, now: Date): number | null {
-  if (!expiresAt) return null;
-  const expiry = new Date(expiresAt).getTime();
-  if (!Number.isFinite(expiry)) return null;
-  return Math.floor((expiry - now.getTime()) / (24 * 60 * 60 * 1000));
+export interface DiscoveredIgAccount {
+  igUserId: string;
+  username: string | null;
+  pageId: string | null;
+  pageName: string | null;
 }
 
 /**
- * Renovar quando: falta pouco para vencer (<= 10 dias) OU o token está há
- * mais de 7 dias sem renovação. A segunda regra protege contra token colado
- * já "velho" (a validade estimada na conexão pode estar otimista): como o
- * dashboard é aberto com frequência, o token vai sendo estendido e nunca
- * chega perto de vencer. Refresh exige token com +24h e ainda válido.
+ * Contas IG profissionais ligadas ao SUAT, a partir de GET /me/accounts
+ * (páginas com instagram_business_account) e/ou GET /me/businesses
+ * (owned/client_instagram_accounts). Deduplica por igUserId.
  */
-export function shouldRefreshToken(
-  expiresAt: string | null,
-  lastRefreshedAt: string | null,
-  now: Date
-): boolean {
-  const daysLeft = tokenDaysLeft(expiresAt, now);
-  if (daysLeft !== null && daysLeft <= TOKEN_REFRESH_WINDOW_DAYS) return true;
-  if (!lastRefreshedAt) return true;
-  const last = new Date(lastRefreshedAt).getTime();
-  if (!Number.isFinite(last)) return true;
-  const ageDays = (now.getTime() - last) / (24 * 60 * 60 * 1000);
-  return ageDays >= TOKEN_STALE_REFRESH_DAYS;
+export function parseDiscoveredIgAccounts(
+  accountsRaw: unknown,
+  businessesRaw: unknown
+): DiscoveredIgAccount[] {
+  const found = new Map<string, DiscoveredIgAccount>();
+  const add = (ig: unknown, pageId: string | null, pageName: string | null) => {
+    const rec = asRecord(ig);
+    const igUserId = rec ? asString(rec.id) : null;
+    if (!rec || !igUserId || found.has(igUserId)) return;
+    found.set(igUserId, {
+      igUserId,
+      username: asString(rec.username),
+      pageId,
+      pageName,
+    });
+  };
+  const pages = asRecord(accountsRaw)?.data;
+  if (Array.isArray(pages)) {
+    for (const page of pages) {
+      const rec = asRecord(page);
+      if (!rec) continue;
+      add(rec.instagram_business_account, asString(rec.id), asString(rec.name));
+    }
+  }
+  const businesses = asRecord(businessesRaw)?.data;
+  if (Array.isArray(businesses)) {
+    for (const biz of businesses) {
+      const rec = asRecord(biz);
+      if (!rec) continue;
+      for (const key of ["owned_instagram_accounts", "client_instagram_accounts"]) {
+        const list = asRecord(rec[key])?.data;
+        if (Array.isArray(list)) {
+          for (const ig of list) add(ig, null, asString(rec.name));
+        }
+      }
+    }
+  }
+  return [...found.values()];
 }
 
-/** Resposta de GET /refresh_access_token: { access_token, expires_in }. */
-export function parseRefreshResponse(
-  raw: unknown,
-  now: Date
-): { accessToken: string; expiresAt: string } | null {
-  const data = asRecord(raw);
-  const accessToken = data ? asString(data.access_token) : null;
-  if (!data || !accessToken) return null;
-  const expiresIn = asNumber(data.expires_in);
-  const expiresAt =
-    expiresIn && expiresIn > 0
-      ? new Date(now.getTime() + expiresIn * 1000)
-      : estimateTokenExpiry(now);
-  return { accessToken, expiresAt: expiresAt.toISOString() };
+/** Prefere a conta do estúdio quando o token enxerga mais de uma. */
+export function pickIgAccount(
+  accounts: DiscoveredIgAccount[],
+  preferredUsername = "luizzz.art"
+): DiscoveredIgAccount | null {
+  if (accounts.length === 0) return null;
+  return (
+    accounts.find(
+      (a) => a.username?.toLowerCase() === preferredUsername.toLowerCase()
+    ) ?? accounts[0]
+  );
 }
 
 /** Validação mínima do token colado (nunca logar nem devolver o valor). */

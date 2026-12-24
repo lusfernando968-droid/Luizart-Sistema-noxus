@@ -1,6 +1,8 @@
 -- ============================================================
 -- DASHBOARD DO INSTAGRAM (Schema: luizart)
--- Conexão com a Instagram API with Instagram Login (@luizzz.art)
+-- Conexão com a Instagram API com login unificado (@luizzz.art):
+-- token de usuário do sistema (SUAT) do app "Noxus Luizart", sem
+-- expiração (token_expires_at/token_refreshed_at ficam null).
 -- + snapshots diários de insights para o gráfico de evolução.
 --
 -- SEGURANÇA: o access_token do Instagram fica SOMENTE nesta tabela,

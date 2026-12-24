@@ -1,16 +1,21 @@
 // Edge Function: dashboard do Instagram do Noxus Luizart.
 //
-// Busca os dados DIRETO na Instagram API with Instagram Login
-// (graph.instagram.com) com o token long-lived da @luizzz.art, guardado
-// somente no banco (luizart.instagram_connection, RLS sem acesso público).
-// O front-end nunca recebe o token.
+// Busca os dados DIRETO na Instagram API com login unificado
+// (graph.facebook.com) usando o token de usuário do sistema (SUAT, sem
+// expiração) do app "Noxus Luizart", guardado somente no banco
+// (luizart.instagram_connection, RLS sem acesso público).
+// O front-end nunca recebe o token. Insights exigem
+// instagram_manage_insights (fora da configuração atual): sem ela as
+// métricas voltam null e a tela mostra "Indisponível".
 //
 // Ações (POST JSON { action }):
 //   status     -> conectado?, username, validade do token
-//   connect    -> { access_token } valida em /me e salva (só servidor)
+//   connect    -> { access_token } valida o SUAT, descobre a conta IG
+//                 profissional ligada (/me/accounts, /me/businesses) e
+//                 salva (só servidor)
 //   insights   -> perfil + métricas 30d + demografia + top mídias +
 //                 histórico de snapshots; { force_refresh: true } ignora
-//                 o cache do dia. Renova o token quando necessário.
+//                 o cache do dia.
 //   disconnect -> apaga a conexão e os snapshots
 //
 // Autenticação: o login atual do Noxus é por código de acesso da equipe
@@ -28,17 +33,16 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   buildMetrics,
-  estimateTokenExpiry,
   isPlausibleInstagramToken,
   labelViewsByFormat,
   parseBreakdown,
   parseMediaItem,
+  parseDiscoveredIgAccounts,
   parseProfile,
-  parseRefreshResponse,
+  pickIgAccount,
   parseTotalValueInsights,
   periodRange,
   saoPauloDateKey,
-  shouldRefreshToken,
   sortTopMedia,
   type InstagramDashboard,
   type InstagramHistoryPoint,
@@ -52,7 +56,7 @@ declare const Deno: {
   serve(handler: (req: Request) => Response | Promise<Response>): void;
 };
 
-const GRAPH_BASE = "https://graph.instagram.com";
+const GRAPH_BASE = "https://graph.facebook.com/v21.0";
 const PERIOD_DAYS = 30;
 
 interface ConnectionRow {
@@ -205,45 +209,32 @@ async function graphGet(
   return body;
 }
 
-/** Tenta renovar o token; devolve a conexão atualizada ou a original. */
-async function maybeRefreshToken(
-  db: DbClient,
-  connection: ConnectionRow,
-  now: Date
-): Promise<{ connection: ConnectionRow; refreshed: boolean }> {
-  if (
-    !shouldRefreshToken(connection.token_expires_at, connection.token_refreshed_at, now)
-  ) {
-    return { connection, refreshed: false };
-  }
+/** Descobre a conta IG profissional ligada ao SUAT e valida o token. */
+async function discoverIgAccount(token: string) {
+  // /me valida o token (usuário do sistema) antes de qualquer descoberta.
+  await graphGet("/me", token, { fields: "id,name" });
+  let accountsRaw: unknown = null;
+  let businessesRaw: unknown = null;
   try {
-    const raw = await graphGet("/refresh_access_token", connection.access_token, {
-      grant_type: "ig_refresh_token",
+    accountsRaw = await graphGet("/me/accounts", token, {
+      fields: "id,name,instagram_business_account{id,username}",
+      limit: "50",
     });
-    const parsed = parseRefreshResponse(raw, now);
-    if (!parsed) return { connection, refreshed: false };
-    const fields = {
-      access_token: parsed.accessToken,
-      token_expires_at: parsed.expiresAt,
-      token_refreshed_at: now.toISOString(),
-      updated_at: now.toISOString(),
-    };
-    const { error } = await db
-      .from("instagram_connection")
-      .update(fields)
-      .eq("id", connection.id);
-    if (error) return { connection, refreshed: false };
-    return { connection: { ...connection, ...fields }, refreshed: true };
-  } catch {
-    // Token com menos de 24h não renova ainda; segue com o atual.
-    return { connection, refreshed: false };
-  }
+  } catch { /* tenta via business abaixo */ }
+  try {
+    businessesRaw = await graphGet("/me/businesses", token, {
+      fields:
+        "id,name,owned_instagram_accounts{id,username},client_instagram_accounts{id,username}",
+      limit: "50",
+    });
+  } catch { /* páginas podem bastar */ }
+  return pickIgAccount(parseDiscoveredIgAccounts(accountsRaw, businessesRaw));
 }
 
-async function fetchProfile(token: string): Promise<InstagramProfile> {
-  const raw = await graphGet("/me", token, {
+async function fetchProfile(token: string, igId: string): Promise<InstagramProfile> {
+  const raw = await graphGet(`/${igId}`, token, {
     fields:
-      "user_id,username,name,account_type,profile_picture_url,followers_count,follows_count,media_count",
+      "id,username,name,profile_picture_url,followers_count,follows_count,media_count",
   });
   const profile = parseProfile(raw);
   if (!profile) throw new Error("A API do Instagram não retornou o perfil da conta.");
@@ -252,11 +243,12 @@ async function fetchProfile(token: string): Promise<InstagramProfile> {
 
 async function fetchTopMedia(
   token: string,
+  igId: string,
   unavailable: string[]
 ): Promise<InstagramTopMedia[]> {
   let mediaRaw: unknown;
   try {
-    mediaRaw = await graphGet("/me/media", token, {
+    mediaRaw = await graphGet(`/${igId}/media`, token, {
       fields:
         "id,caption,media_type,media_product_type,permalink,thumbnail_url,media_url,timestamp,like_count,comments_count",
       limit: "12",
@@ -312,13 +304,13 @@ async function buildDashboard(
   connection: ConnectionRow,
   now: Date
 ): Promise<InstagramDashboard> {
-  const { connection: conn, refreshed } = await maybeRefreshToken(db, connection, now);
+  const conn = connection;
   const token = conn.access_token;
   const igId = conn.ig_user_id;
   const { since, until } = periodRange(now, PERIOD_DAYS);
   const unavailable: string[] = [];
 
-  const profile = await fetchProfile(token);
+  const profile = await fetchProfile(token, igId);
 
   // Métricas principais do período (total_value). Se um grupo falhar,
   // os outros continuam e o card mostra "Indisponível".
@@ -388,7 +380,7 @@ async function buildDashboard(
     }
   }
 
-  const topMedia = await fetchTopMedia(token, unavailable);
+  const topMedia = await fetchTopMedia(token, igId, unavailable);
 
   const dashboard: InstagramDashboard = {
     connected: true,
@@ -403,7 +395,7 @@ async function buildDashboard(
     unavailable: [...new Set(unavailable)],
     fetchedAt: now.toISOString(),
     tokenExpiresAt: conn.token_expires_at,
-    tokenRefreshed: refreshed,
+    tokenRefreshed: false,
     fromCache: false,
   };
 
@@ -489,41 +481,34 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
       let profile: InstagramProfile;
       try {
-        profile = await fetchProfile(token);
+        const account = await discoverIgAccount(token);
+        if (!account) {
+          return json(
+            {
+              error:
+                "O token é válido, mas nenhuma conta profissional do Instagram está ligada a ele. Confira se a @luizzz.art está no portfólio empresarial conectado ao app Noxus Luizart.",
+            },
+            400
+          );
+        }
+        profile = await fetchProfile(token, account.igUserId);
       } catch {
         return json(
           {
             error:
-              "Não consegui validar esse token no Instagram. Confira se ele foi gerado para a @luizzz.art com as permissões de perfil e insights.",
+              "Não consegui validar esse token na Meta. Gere o token na linha da @luizzz.art, no passo Gerar tokens de acesso do app Noxus Luizart, e cole de novo.",
           },
           400
         );
       }
-      // Tenta renovar já na conexão para saber a validade real; se o token
-      // tiver menos de 24h a Meta recusa e usamos a estimativa de 60 dias.
-      let accessToken = token;
-      let expiresAt = estimateTokenExpiry(now).toISOString();
-      let refreshedAt: string | null = null;
-      try {
-        const raw = await graphGet("/refresh_access_token", token, {
-          grant_type: "ig_refresh_token",
-        });
-        const parsed = parseRefreshResponse(raw, now);
-        if (parsed) {
-          accessToken = parsed.accessToken;
-          expiresAt = parsed.expiresAt;
-          refreshedAt = now.toISOString();
-        }
-      } catch {
-        // mantém estimativa
-      }
+      // SUAT não expira e não renova: token_expires_at fica null.
       const existing = await getConnection(db);
       const fields = {
         ig_user_id: profile.igUserId,
         username: profile.username,
-        access_token: accessToken,
-        token_expires_at: expiresAt,
-        token_refreshed_at: refreshedAt,
+        access_token: token,
+        token_expires_at: null,
+        token_refreshed_at: null,
         updated_at: now.toISOString(),
       };
       const { error } = existing
@@ -533,7 +518,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return json({
         connected: true,
         username: profile.username,
-        tokenExpiresAt: expiresAt,
+        tokenExpiresAt: null,
         connectedAt: existing?.connected_at ?? now.toISOString(),
       } satisfies InstagramStatus);
     }
@@ -565,7 +550,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         return json(
           {
             error:
-              "Não consegui buscar os dados no Instagram agora. Se o token venceu, gere um novo no painel da Meta e conecte de novo.",
+              "Não consegui buscar os dados no Instagram agora. Se o token foi revogado, gere um novo no app Noxus Luizart e conecte de novo.",
             detail: message,
           },
           502

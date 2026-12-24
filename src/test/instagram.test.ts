@@ -1,28 +1,26 @@
 import { describe, expect, it } from "vitest";
 import {
   buildMetrics,
-  estimateTokenExpiry,
   isPlausibleInstagramToken,
   labelViewsByFormat,
   parseBreakdown,
+  parseDiscoveredIgAccounts,
   parseFollowsAndUnfollows,
   parseMediaItem,
   parseProfile,
-  parseRefreshResponse,
   parseTotalValueInsights,
   periodRange,
-  shouldRefreshToken,
+  pickIgAccount,
   sortTopMedia,
-  tokenDaysLeft,
 } from "../../supabase/functions/instagram-insights/instagram.ts";
 
-// Fixtures sintéticas no formato da Instagram API with Instagram Login.
+// Fixtures sintéticas no formato da Instagram API com login unificado
+// (graph.facebook.com).
 // NÃO são dados reais da @luizzz.art.
 const profileFixture = {
-  user_id: "17841400000000000",
+  id: "17841400000000000",
   username: "conta.exemplo",
   name: "Conta Exemplo",
-  account_type: "CREATOR",
   profile_picture_url: "https://example.com/pic.jpg",
   followers_count: 1234,
   follows_count: 321,
@@ -90,11 +88,11 @@ describe("instagram profile parsing", () => {
   it("rejects payloads without id or username", () => {
     expect(parseProfile(null)).toBeNull();
     expect(parseProfile({ username: "x" })).toBeNull();
-    expect(parseProfile({ user_id: "1" })).toBeNull();
+    expect(parseProfile({ id: "1" })).toBeNull();
   });
 
   it("keeps missing counts as null instead of zero", () => {
-    const profile = parseProfile({ user_id: "1", username: "x" });
+    const profile = parseProfile({ id: "1", username: "x" });
     expect(profile?.followersCount).toBeNull();
   });
 });
@@ -174,43 +172,39 @@ describe("instagram insights parsing", () => {
   });
 });
 
-describe("instagram token lifecycle", () => {
-  const now = new Date("2026-12-15T12:00:00Z");
+describe("descoberta da conta IG ligada ao SUAT", () => {
+  const accountsFixture = {
+    data: [
+      { id: "page-1", name: "Página Exemplo", instagram_business_account: { id: "ig-1", username: "outra.conta" } },
+      { id: "page-2", name: "Sem IG" },
+    ],
+  };
+  const businessesFixture = {
+    data: [
+      {
+        id: "biz-1",
+        name: "Portfólio Exemplo",
+        owned_instagram_accounts: { data: [{ id: "ig-2", username: "luizzz.art" }, { id: "ig-1", username: "outra.conta" }] },
+        client_instagram_accounts: { data: [] },
+      },
+    ],
+  };
 
-  it("estimates 60-day expiry", () => {
-    expect(tokenDaysLeft(estimateTokenExpiry(now).toISOString(), now)).toBe(60);
+  it("coleta de páginas e business, deduplicando", () => {
+    const accounts = parseDiscoveredIgAccounts(accountsFixture, businessesFixture);
+    expect(accounts.map((a) => a.igUserId).sort()).toEqual(["ig-1", "ig-2"]);
+    expect(accounts.find((a) => a.igUserId === "ig-1")?.pageId).toBe("page-1");
   });
 
-  it("refreshes when close to expiry", () => {
-    const expiresSoon = new Date(now.getTime() + 5 * 86400000).toISOString();
-    expect(shouldRefreshToken(expiresSoon, now.toISOString(), now)).toBe(true);
-  });
-
-  it("refreshes when stale for a week even with distant expiry", () => {
-    const expiresFar = new Date(now.getTime() + 50 * 86400000).toISOString();
-    const lastWeek = new Date(now.getTime() - 8 * 86400000).toISOString();
-    expect(shouldRefreshToken(expiresFar, lastWeek, now)).toBe(true);
-    expect(shouldRefreshToken(expiresFar, null, now)).toBe(true);
-  });
-
-  it("does not refresh a fresh token", () => {
-    const expiresFar = new Date(now.getTime() + 50 * 86400000).toISOString();
-    const yesterday = new Date(now.getTime() - 86400000).toISOString();
-    expect(shouldRefreshToken(expiresFar, yesterday, now)).toBe(false);
-  });
-
-  it("parses refresh response with expires_in", () => {
-    const parsed = parseRefreshResponse(
-      { access_token: "token-de-teste", expires_in: 5184000 },
-      now
-    );
-    expect(parsed?.accessToken).toBe("token-de-teste");
-    expect(tokenDaysLeft(parsed!.expiresAt, now)).toBe(60);
-    expect(parseRefreshResponse({}, now)).toBeNull();
+  it("prefere a @luizzz.art e aceita vazio", () => {
+    const accounts = parseDiscoveredIgAccounts(accountsFixture, businessesFixture);
+    expect(pickIgAccount(accounts)?.igUserId).toBe("ig-2");
+    expect(pickIgAccount([])).toBeNull();
+    expect(parseDiscoveredIgAccounts(null, null)).toEqual([]);
   });
 
   it("validates plausible tokens", () => {
-    expect(isPlausibleInstagramToken("IGAA" + "x".repeat(60))).toBe(true);
+    expect(isPlausibleInstagramToken("EAA" + "x".repeat(60))).toBe(true);
     expect(isPlausibleInstagramToken("curto")).toBe(false);
     expect(isPlausibleInstagramToken("tem espaco " + "x".repeat(60))).toBe(false);
     expect(isPlausibleInstagramToken(null)).toBe(false);
