@@ -749,14 +749,15 @@ async function fetchAdsOverview(
   }
   const account = accounts[0];
   let totals = base.totals;
+  const notices: string[] = [];
   try {
     const raw = await graphGet(`/${account.id}/insights`, token, {
       fields: "spend,impressions,reach,clicks,ctr,cpc",
       date_preset: "last_30d",
     });
     totals = parseAdsInsights(raw);
-  } catch {
-    // totais indisponíveis: cards mostram Indisponível
+  } catch (err) {
+    notices.push("Insights indisponíveis: " + graphErrorSummary(err));
   }
   const campaigns: AdsOverview["campaigns"] = [];
   try {
@@ -781,10 +782,17 @@ async function fetchAdsOverview(
         campaigns.push(campaign);
       }
     }
-  } catch {
-    // sem campanhas legíveis: lista vazia
+  } catch (err) {
+    notices.push("Campanhas indisponíveis: " + graphErrorSummary(err));
   }
-  return { ...base, connected: true, account, totals, campaigns };
+  return {
+    ...base,
+    connected: true,
+    account,
+    totals,
+    campaigns,
+    notice: notices.length ? notices.join(" ") : null,
+  };
 }
 
 async function buildDashboard(
