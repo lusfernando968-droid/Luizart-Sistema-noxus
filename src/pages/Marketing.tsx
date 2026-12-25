@@ -1,5 +1,5 @@
 import { NavLink, Outlet } from "react-router-dom";
-import { Instagram as InstagramIcon, Megaphone, Search, Youtube } from "lucide-react";
+import { Instagram as InstagramIcon, LayoutDashboard, Megaphone, Search, Youtube } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // Setor Marketing: agrupa Instagram (métricas/dashboard), Ads
@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 // role ASSISTANT.
 export default function Marketing() {
   const tabs = [
+    { to: "/marketing/visao-geral", label: "Visão geral", icon: LayoutDashboard },
     { to: "/marketing/instagram", label: "Instagram", icon: InstagramIcon },
     { to: "/marketing/ads", label: "Ads", icon: Megaphone },
     { to: "/marketing/youtube", label: "YouTube", icon: Youtube },
