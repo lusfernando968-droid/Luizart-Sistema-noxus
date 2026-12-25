@@ -36,10 +36,11 @@ import {
   isPlausibleInstagramToken,
   labelViewsByFormat,
   parseBreakdown,
+  mergeDiscoveredIgAccounts,
+  parseDebugTokenIgIds,
   parseMediaItem,
   parseDiscoveredIgAccounts,
   parseProfile,
-  pickIgAccount,
   parseTotalValueInsights,
   periodRange,
   saoPauloDateKey,
@@ -209,26 +210,139 @@ async function graphGet(
   return body;
 }
 
-/** Descobre a conta IG profissional ligada ao SUAT e valida o token. */
-async function discoverIgAccount(token: string) {
+interface DiscoveryResult {
+  profile: InstagramProfile | null;
+  /** Resumo por caminho tentado, sem token, para diagnóstico na tela. */
+  diagnostics: string[];
+}
+
+/** Erro da Graph API em uma linha curta e sem credenciais. */
+function graphErrorSummary(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const code = message.match(/"code":\s*(\d+)/)?.[1];
+  const subcode = message.match(/"error_subcode":\s*(\d+)/)?.[1];
+  const detail = message.match(/"message":\s*"([^"]{0,120})"/)?.[1];
+  const parts = [
+    code ? `código ${code}` : null,
+    subcode ? `subcódigo ${subcode}` : null,
+    detail,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : message.slice(0, 160);
+}
+
+/**
+ * Descobre a conta IG profissional ligada ao SUAT tentando todos os
+ * caminhos reais de um token de login unificado:
+ *  1. /debug_token — granular_scopes instagram_* trazem target_ids com
+ *     os IDs das contas IG selecionadas (não exige pages/business).
+ *  2. /me/accounts — páginas com instagram_business_account.
+ *  3. /me/businesses — owned/client_instagram_accounts do portfólio.
+ *  4. /{business}/owned_instagram_accounts e client_... por portfólio.
+ * Cada candidato é validado em /{ig-id}; prefere @luizzz.art.
+ * Erros de cada caminho entram no diagnóstico (nunca o token).
+ */
+async function discoverIgAccount(token: string): Promise<DiscoveryResult> {
+  const diagnostics: string[] = [];
   // /me valida o token (usuário do sistema) antes de qualquer descoberta.
   await graphGet("/me", token, { fields: "id,name" });
+
+  const candidateGroups: ReturnType<typeof parseDiscoveredIgAccounts>[] = [];
+
+  try {
+    const debugRaw = await graphGet("/debug_token", token, {
+      input_token: token,
+    });
+    const ids = parseDebugTokenIgIds(debugRaw);
+    diagnostics.push(`debug_token: ${ids.length} conta(s) IG nos escopos`);
+    candidateGroups.push(
+      ids.map((igUserId) => ({ igUserId, username: null, pageId: null, pageName: null }))
+    );
+  } catch (err) {
+    diagnostics.push(`debug_token: erro (${graphErrorSummary(err)})`);
+  }
+
   let accountsRaw: unknown = null;
-  let businessesRaw: unknown = null;
   try {
     accountsRaw = await graphGet("/me/accounts", token, {
       fields: "id,name,instagram_business_account{id,username}",
       limit: "50",
     });
-  } catch { /* tenta via business abaixo */ }
+  } catch (err) {
+    diagnostics.push(`páginas (/me/accounts): erro (${graphErrorSummary(err)})`);
+  }
+
+  let businessesRaw: unknown = null;
   try {
     businessesRaw = await graphGet("/me/businesses", token, {
       fields:
         "id,name,owned_instagram_accounts{id,username},client_instagram_accounts{id,username}",
       limit: "50",
     });
-  } catch { /* páginas podem bastar */ }
-  return pickIgAccount(parseDiscoveredIgAccounts(accountsRaw, businessesRaw));
+  } catch (err) {
+    diagnostics.push(`portfólios (/me/businesses): erro (${graphErrorSummary(err)})`);
+  }
+
+  const fromPagesAndBusinesses = parseDiscoveredIgAccounts(accountsRaw, businessesRaw);
+  if (accountsRaw !== null || businessesRaw !== null) {
+    diagnostics.push(
+      `páginas/portfólios: ${fromPagesAndBusinesses.length} conta(s) IG`
+    );
+  }
+  candidateGroups.push(fromPagesAndBusinesses);
+
+  // Portfólios listados sem as contas expandidas: tenta as edges direto.
+  const businesses =
+    businessesRaw && typeof businessesRaw === "object"
+      ? ((businessesRaw as { data?: unknown }).data as
+          | { id?: unknown; name?: unknown }[]
+          | undefined)
+      : undefined;
+  if (Array.isArray(businesses) && fromPagesAndBusinesses.length === 0) {
+    for (const biz of businesses.slice(0, 5)) {
+      const bizId = typeof biz?.id === "string" ? biz.id : null;
+      if (!bizId) continue;
+      for (const edge of ["owned_instagram_accounts", "client_instagram_accounts"]) {
+        try {
+          const raw = await graphGet(`/${bizId}/${edge}`, token, {
+            fields: "id,username",
+            limit: "50",
+          });
+          const found = parseDiscoveredIgAccounts(null, {
+            data: [{ id: bizId, name: biz.name, [edge]: raw }],
+          });
+          diagnostics.push(`${edge}: ${found.length} conta(s) IG`);
+          candidateGroups.push(found);
+        } catch (err) {
+          diagnostics.push(`${edge}: erro (${graphErrorSummary(err)})`);
+        }
+      }
+    }
+  }
+
+  const candidates = mergeDiscoveredIgAccounts(candidateGroups);
+  // Valida cada candidato buscando o perfil; prefere @luizzz.art.
+  const ordered = [...candidates].sort((a, b) =>
+    a.username?.toLowerCase() === "luizzz.art"
+      ? -1
+      : b.username?.toLowerCase() === "luizzz.art"
+        ? 1
+        : 0
+  );
+  let fallback: InstagramProfile | null = null;
+  for (const candidate of ordered) {
+    try {
+      const profile = await fetchProfile(token, candidate.igUserId);
+      if (profile.username.toLowerCase() === "luizzz.art") {
+        return { profile, diagnostics };
+      }
+      fallback ??= profile;
+    } catch (err) {
+      diagnostics.push(
+        `perfil ${candidate.igUserId}: erro (${graphErrorSummary(err)})`
+      );
+    }
+  }
+  return { profile: fallback, diagnostics };
 }
 
 async function fetchProfile(token: string, igId: string): Promise<InstagramProfile> {
@@ -481,17 +595,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
       let profile: InstagramProfile;
       try {
-        const account = await discoverIgAccount(token);
-        if (!account) {
+        const discovery = await discoverIgAccount(token);
+        if (!discovery.profile) {
           return json(
             {
               error:
-                "O token é válido, mas nenhuma conta profissional do Instagram está ligada a ele. Confira se a @luizzz.art está no portfólio empresarial conectado ao app Noxus Luizart.",
+                "O token é válido, mas nenhuma conta profissional do Instagram está ligada a ele. Confira se a @luizzz.art foi selecionada ao gerar o token no app Noxus Luizart.",
+              detail: discovery.diagnostics.join(" | "),
             },
             400
           );
         }
-        profile = await fetchProfile(token, account.igUserId);
+        profile = discovery.profile;
       } catch {
         return json(
           {
