@@ -264,13 +264,56 @@ export function seriesTotals(series: YoutubeDayPoint[]): YoutubeDashboard["total
   );
 }
 
-/** Mensagem de erro da API do Google em uma linha, sem credenciais. */
+/**
+ * Mensagem de erro do Google em uma linha, sem credenciais.
+ * Cobre os dois formatos: Data/Analytics API ({ error: { status, message } })
+ * e endpoint OAuth de token ({ error: "invalid_client", error_description }).
+ * Sem o segundo, uma recusa de credencial virava só "HTTP 401".
+ */
 export function googleErrorSummary(raw: unknown, httpStatus: number): string {
-  const error = asRecord(asRecord(raw)?.error);
+  const root = asRecord(raw);
+  const oauthError = asString(root?.error);
+  if (oauthError) {
+    const description = asString(root?.error_description);
+    const parts = [oauthError, description].filter(Boolean);
+    return `${parts.join(" · ")} (HTTP ${httpStatus})`.slice(0, 300);
+  }
+  const error = asRecord(root?.error);
   const message = asString(error?.message);
   const status = asString(error?.status);
   const parts = [status, message].filter(Boolean);
   return parts.length > 0
     ? parts.join(" · ").slice(0, 200)
     : `HTTP ${httpStatus}`;
+}
+
+/** Remove espaços/quebras que a cópia manual costuma arrastar junto. */
+export function normalizeCredential(value: string): string {
+  return value.replace(/\s+/g, "");
+}
+
+/**
+ * Valida o formato dos três valores colados do Google Cloud antes de
+ * salvar. Pega a colagem trocada mais comum (ID do cliente colado no
+ * campo do segredo, que o Google recusa com invalid_client/401) com
+ * uma mensagem que diz exatamente o que refazer. Null = formato ok.
+ */
+export function validateCredentialShapes(
+  clientId: string,
+  clientSecret: string,
+  apiKey: string
+): string | null {
+  if (!clientId.endsWith(".apps.googleusercontent.com")) {
+    return "Esse ID do cliente não parece do Google (termina com .apps.googleusercontent.com). Confira se copiou o campo certo.";
+  }
+  if (clientSecret === clientId) {
+    return "O segredo colado é igual ao ID do cliente — a cópia não atualizou. Volte ao Google Cloud, copie a chave secreta do cliente (começa com GOCSPX-) e cole de novo neste campo.";
+  }
+  if (!clientSecret.startsWith("GOCSPX-")) {
+    return "Esse segredo não parece a chave secreta do cliente (começa com GOCSPX-). No Google Cloud, abra o diálogo \"Cliente OAuth criado\" ou gere uma nova em Add secret e copie de lá.";
+  }
+  if (!apiKey.startsWith("AIza")) {
+    return "Essa chave de API não parece do Google (começa com AIza). Confira se copiou a chave restrita ao YouTube em APIs e serviços → Credenciais.";
+  }
+  return null;
 }

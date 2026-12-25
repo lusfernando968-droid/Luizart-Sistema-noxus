@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildAuthUrl,
   googleErrorSummary,
+  normalizeCredential,
+  validateCredentialShapes,
   parseAnalyticsSeries,
   parseChannel,
   parseCount,
@@ -197,5 +199,34 @@ describe("helpers", () => {
       )
     ).toBe("PERMISSION_DENIED · API key not valid");
     expect(googleErrorSummary(null, 500)).toBe("HTTP 500");
+  });
+});
+
+describe("credenciais coladas (401 invalid_client)", () => {
+  const clientId = "123456789-abc.apps.googleusercontent.com";
+
+  it("googleErrorSummary mostra o erro OAuth real, não só HTTP 401", () => {
+    expect(
+      googleErrorSummary(
+        { error: "invalid_client", error_description: "The OAuth client was not found." },
+        401
+      )
+    ).toBe("invalid_client · The OAuth client was not found. (HTTP 401)");
+  });
+
+  it("rejeita ID do cliente colado no campo do segredo", () => {
+    expect(validateCredentialShapes(clientId, clientId, "AIzaExemplo")).toContain(
+      "igual ao ID do cliente"
+    );
+    expect(validateCredentialShapes(clientId, "segredo-errado", "AIzaExemplo")).toContain(
+      "GOCSPX-"
+    );
+    expect(
+      validateCredentialShapes(clientId, "GOCSPX-exemplo", "AIzaExemplo")
+    ).toBeNull();
+  });
+
+  it("normalizeCredential tira espaços e quebras da cópia manual", () => {
+    expect(normalizeCredential(" GOCSPX-abc\n def ")).toBe("GOCSPX-abcdef");
   });
 });
