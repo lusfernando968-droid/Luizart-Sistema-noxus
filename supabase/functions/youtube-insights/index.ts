@@ -12,8 +12,10 @@
 //                       servidor e devolve a URL de autorização
 //   exchange_code    -> { code, state } troca o code do callback OAuth
 //                       por tokens e salva o refresh token
-//   dashboard        -> { period: "7d"|"30d"|"90d" } canal + vídeos
-//                       recentes + série diária do YouTube Analytics
+//   dashboard        -> { period: "7d"|"30d"|"90d"|"12m" } canal, vídeos
+//                       (até 100) c/ analytics, série + tendência vs período
+//                       anterior, impressões/CTR, tráfego, geografia,
+//                       demografia e snapshots diários próprios
 //   disconnect       -> apaga tokens e canal (mantém as credenciais do
 //                       projeto para reautorizar sem colar de novo)
 //
@@ -28,13 +30,22 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
+  aggregateMonthly,
+  ANALYTICS_DAY_METRICS,
   buildAuthUrl,
+  buildYoutubeTrends,
   googleErrorSummary,
   normalizeCredential,
   validateCredentialShapes,
   parseAnalyticsSeries,
   parseChannel,
+  parseCountries,
+  parseDemography,
+  parseImpressions,
+  parseNextPageToken,
+  parseTrafficSources,
   parseUploadVideoIds,
+  parseVideoAnalytics,
   parseVideos,
   PERIOD_DAYS,
   saoPauloDateKey,
@@ -43,7 +54,9 @@ import {
   youtubePeriodOf,
   YOUTUBE_REDIRECT_URI,
   type YoutubeDashboard,
+  type YoutubeSnapshot,
   type YoutubeStatus,
+  type YoutubeVideo,
 } from "./youtube.ts";
 
 declare const Deno: {
@@ -106,6 +119,8 @@ interface QueryChain {
   limit(count: number): QueryChain;
   insert(rows: Record<string, unknown>[]): QueryChain;
   update(fields: Record<string, unknown>): QueryChain;
+  upsert(rows: Record<string, unknown>[], options?: Record<string, unknown>): QueryChain;
+  order(column: string, options?: Record<string, unknown>): QueryChain;
   maybeSingle(): Promise<{ data: unknown; error: { message: string } | null }>;
   then<TResult = { data: unknown[] | null; error: { message: string } | null }>(
     onfulfilled?: (
@@ -292,6 +307,51 @@ async function freshAccessToken(
   return tokens.access_token;
 }
 
+function analyticsUrl(params: Record<string, string>): string {
+  const query = new URLSearchParams({ ids: "channel==MINE", ...params });
+  return `${ANALYTICS_API}/reports?${query.toString()}`;
+}
+
+/** Snapshot diário próprio (inscritos/views absolutos), padrão Instagram. */
+async function recordAndLoadSnapshots(
+  db: DbClient,
+  channel: YoutubeDashboard["channel"],
+  todayKey: string,
+  notices: string[]
+): Promise<YoutubeSnapshot[]> {
+  try {
+    const { error: upsertError } = await db.from("youtube_snapshots").upsert(
+      [
+        {
+          snapshot_date: todayKey,
+          subscribers: channel.subscribers,
+          total_views: channel.totalViews,
+          video_count: channel.videoCount,
+        },
+      ],
+      { onConflict: "snapshot_date" }
+    );
+    if (upsertError) throw new Error(upsertError.message);
+    const { data, error } = await db
+      .from("youtube_snapshots")
+      .select("snapshot_date, subscribers, total_views, video_count")
+      .order("snapshot_date", { ascending: true })
+      .limit(400);
+    if (error) throw new Error(error.message);
+    return ((data ?? []) as Record<string, unknown>[]).map((row) => ({
+      date: String(row.snapshot_date).slice(0, 10),
+      subscribers: typeof row.subscribers === "number" ? row.subscribers : null,
+      totalViews: typeof row.total_views === "number" ? row.total_views : null,
+      videoCount: typeof row.video_count === "number" ? row.video_count : null,
+    }));
+  } catch (err) {
+    notices.push(
+      `Histórico próprio (snapshots) indisponível: ${err instanceof Error ? err.message : "erro desconhecido"}`
+    );
+    return [];
+  }
+}
+
 async function buildDashboard(
   db: DbClient,
   connection: ConnectionRow,
@@ -324,53 +384,177 @@ async function buildDashboard(
     });
   }
 
-  // Vídeos recentes via playlist de uploads.
-  let videos: YoutubeDashboard["videos"] = [];
+  const endDate = saoPauloDateKey(now);
+  const startDate = shiftDateKey(endDate, -(days - 1));
+  const previousEnd = shiftDateKey(startDate, -1);
+  const previousStart = shiftDateKey(previousEnd, -(days - 1));
+
+  // Vídeos (até 100 uploads mais recentes) + analytics por vídeo no período.
+  let videos: YoutubeVideo[] = [];
   if (channel.uploadsPlaylistId) {
     try {
-      const playlistRaw = await googleGet(
-        `${DATA_API}/playlistItems?part=contentDetails&maxResults=12&playlistId=${encodeURIComponent(channel.uploadsPlaylistId)}`,
-        accessToken
-      );
-      const ids = parseUploadVideoIds(playlistRaw);
-      if (ids.length > 0) {
-        const videosRaw = await googleGet(
-          `${DATA_API}/videos?part=snippet,statistics&id=${ids.join(",")}`,
+      const ids: string[] = [];
+      let pageToken: string | null = null;
+      for (let page = 0; page < 2 && ids.length < 100; page++) {
+        const playlistRaw = await googleGet(
+          `${DATA_API}/playlistItems?part=contentDetails&maxResults=50&playlistId=${encodeURIComponent(channel.uploadsPlaylistId)}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`,
           accessToken
         );
-        videos = parseVideos(videosRaw, ids);
+        for (const id of parseUploadVideoIds(playlistRaw)) {
+          if (!ids.includes(id)) ids.push(id);
+        }
+        pageToken = parseNextPageToken(playlistRaw);
+        if (!pageToken) break;
+      }
+      for (let i = 0; i < ids.length; i += 50) {
+        const batch = ids.slice(i, i + 50);
+        const videosRaw = await googleGet(
+          `${DATA_API}/videos?part=snippet,statistics,contentDetails&id=${batch.join(",")}`,
+          accessToken
+        );
+        videos.push(...parseVideos(videosRaw, batch));
       }
     } catch (err) {
       notices.push(
-        `Vídeos recentes indisponíveis: ${err instanceof Error ? err.message : "erro desconhecido"}`
+        `Vídeos indisponíveis: ${err instanceof Error ? err.message : "erro desconhecido"}`
+      );
+    }
+  }
+  if (videos.length > 0) {
+    try {
+      const raw = await googleGet(
+        analyticsUrl({
+          startDate,
+          endDate,
+          dimensions: "video",
+          metrics: "views,estimatedMinutesWatched,subscribersGained",
+          sort: "-views",
+          maxResults: "100",
+        }),
+        accessToken
+      );
+      const byVideo = parseVideoAnalytics(raw);
+      videos = videos.map((video) => {
+        const stats = byVideo.get(video.videoId);
+        return stats
+          ? {
+              ...video,
+              periodViews: stats.views,
+              periodMinutesWatched: stats.minutesWatched,
+              periodSubscribersGained: stats.subscribersGained,
+            }
+          : video;
+      });
+    } catch (err) {
+      notices.push(
+        `Analytics por vídeo indisponível: ${err instanceof Error ? err.message : "erro desconhecido"}`
       );
     }
   }
 
-  // Série diária do Analytics (atraso típico de ~2 dias nos últimos dias).
-  const endDate = saoPauloDateKey(now);
-  const startDate = shiftDateKey(endDate, -(days - 1));
+  // Série diária do período + período anterior (tendência), numa chamada só
+  // cobrindo os dois intervalos; atraso típico de ~2 dias nos últimos dias.
   let series = parseAnalyticsSeries(null, endDate, days);
+  let previousTotals: YoutubeDashboard["previousTotals"] = null;
   try {
-    const analyticsUrl =
-      `${ANALYTICS_API}/reports?ids=channel%3D%3DMINE` +
-      `&startDate=${startDate}&endDate=${endDate}` +
-      `&dimensions=day&metrics=views,subscribersGained,subscribersLost&sort=day`;
-    const analyticsRaw = await googleGet(analyticsUrl, accessToken);
-    series = parseAnalyticsSeries(analyticsRaw, endDate, days);
+    const raw = await googleGet(
+      analyticsUrl({
+        startDate: previousStart,
+        endDate,
+        dimensions: "day",
+        metrics: ANALYTICS_DAY_METRICS,
+        sort: "day",
+      }),
+      accessToken
+    );
+    series = parseAnalyticsSeries(raw, endDate, days);
+    previousTotals = seriesTotals(parseAnalyticsSeries(raw, previousEnd, days));
   } catch (err) {
     notices.push(
       `Gráficos do YouTube Analytics indisponíveis: ${err instanceof Error ? err.message : "erro desconhecido"}`
     );
   }
+  const totals = seriesTotals(series);
+
+  // Impressões/CTR de miniatura: métricas separadas, nem sempre entregues.
+  let impressions: YoutubeDashboard["impressions"] = null;
+  try {
+    const raw = await googleGet(
+      analyticsUrl({
+        startDate,
+        endDate,
+        dimensions: "day",
+        metrics: "impressions,impressionClickThroughRate",
+        sort: "day",
+      }),
+      accessToken
+    );
+    impressions = parseImpressions(raw);
+    if (!impressions) {
+      notices.push("Impressões/CTR de miniatura: a API não entregou esse dado no período.");
+    }
+  } catch (err) {
+    notices.push(
+      `Impressões/CTR de miniatura indisponíveis na API: ${err instanceof Error ? err.message : "erro desconhecido"}`
+    );
+  }
+
+  // Fontes de tráfego, geografia e demografia do período.
+  let trafficSources: YoutubeDashboard["trafficSources"] = [];
+  let countries: YoutubeDashboard["countries"] = [];
+  let demography: YoutubeDashboard["demography"] = [];
+  const breakdowns: [string, Record<string, string>, (raw: unknown) => void][] = [
+    [
+      "Fontes de tráfego",
+      {
+        startDate, endDate, dimensions: "insightTrafficSourceType",
+        metrics: "views,estimatedMinutesWatched", sort: "-views", maxResults: "15",
+      },
+      (raw) => { trafficSources = parseTrafficSources(raw); },
+    ],
+    [
+      "Geografia",
+      {
+        startDate, endDate, dimensions: "country",
+        metrics: "views,estimatedMinutesWatched", sort: "-views", maxResults: "10",
+      },
+      (raw) => { countries = parseCountries(raw); },
+    ],
+    [
+      "Demografia",
+      {
+        startDate, endDate, dimensions: "ageGroup,gender",
+        metrics: "viewerPercentage", sort: "-viewerPercentage",
+      },
+      (raw) => { demography = parseDemography(raw); },
+    ],
+  ];
+  for (const [label, params, apply] of breakdowns) {
+    try {
+      apply(await googleGet(analyticsUrl(params), accessToken));
+    } catch (err) {
+      notices.push(
+        `${label} indisponível na API: ${err instanceof Error ? err.message : "erro desconhecido"}`
+      );
+    }
+  }
+
+  const snapshots = await recordAndLoadSnapshots(db, channel, endDate, notices);
 
   return {
     connected: true,
     channel,
     period,
     periodDays: days,
-    series,
-    totals: seriesTotals(series),
+    series: period === "12m" ? aggregateMonthly(series) : series,
+    totals,
+    previousTotals,
+    trends: buildYoutubeTrends(totals, previousTotals),
+    impressions,
+    trafficSources,
+    countries,
+    demography,
+    snapshots,
     videos,
     notice: notices.length ? notices.join(" ") : null,
     fetchedAt: now.toISOString(),

@@ -10,11 +10,16 @@ import type {
 } from "../../supabase/functions/youtube-insights/youtube.ts";
 
 export type {
+  YoutubeBreakdownRow,
   YoutubeChannel,
   YoutubeDashboard,
   YoutubeDayPoint,
+  YoutubeDemographyRow,
   YoutubePeriod,
+  YoutubeSnapshot,
   YoutubeStatus,
+  YoutubeTotals,
+  YoutubeTrend,
   YoutubeVideo,
 } from "../../supabase/functions/youtube-insights/youtube.ts";
 

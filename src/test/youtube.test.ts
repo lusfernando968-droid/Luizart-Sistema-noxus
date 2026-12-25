@@ -1,13 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
+  aggregateMonthly,
   buildAuthUrl,
+  buildYoutubeTrends,
   googleErrorSummary,
   normalizeCredential,
   validateCredentialShapes,
   parseAnalyticsSeries,
   parseChannel,
   parseCount,
+  parseCountries,
+  parseDemography,
+  parseDurationSeconds,
+  parseImpressions,
+  parseTrafficSources,
   parseUploadVideoIds,
+  parseVideoAnalytics,
   parseVideos,
   seriesTotals,
   shiftDateKey,
@@ -122,8 +130,8 @@ describe("parseAnalyticsSeries", () => {
     const series = parseAnalyticsSeries(
       {
         rows: [
-          ["2026-12-23", 100, 5, 1],
-          ["2026-12-25", 50, 2, 3],
+          ["2026-12-23", 100, 900, 10, 2, 1, 5, 1],
+          ["2026-12-25", 50, 400, 4, 0, 0, 2, 3],
         ],
       },
       "2026-12-25",
@@ -133,6 +141,10 @@ describe("parseAnalyticsSeries", () => {
       {
         date: "2026-12-23",
         views: 100,
+        minutesWatched: 900,
+        likes: 10,
+        comments: 2,
+        shares: 1,
         subscribersGained: 5,
         subscribersLost: 1,
         subscribersNet: 4,
@@ -141,6 +153,10 @@ describe("parseAnalyticsSeries", () => {
       {
         date: "2026-12-24",
         views: 0,
+        minutesWatched: 0,
+        likes: 0,
+        comments: 0,
+        shares: 0,
         subscribersGained: 0,
         subscribersLost: 0,
         subscribersNet: 0,
@@ -149,6 +165,10 @@ describe("parseAnalyticsSeries", () => {
       {
         date: "2026-12-25",
         views: 50,
+        minutesWatched: 400,
+        likes: 4,
+        comments: 0,
+        shares: 0,
         subscribersGained: 2,
         subscribersLost: 3,
         subscribersNet: -1,
@@ -157,6 +177,10 @@ describe("parseAnalyticsSeries", () => {
     ]);
     expect(seriesTotals(series)).toEqual({
       views: 150,
+      minutesWatched: 1300,
+      likes: 14,
+      comments: 2,
+      shares: 1,
       subscribersGained: 7,
       subscribersLost: 4,
       subscribersNet: 3,
@@ -182,7 +206,7 @@ describe("helpers", () => {
   it("youtubePeriodOf cai para 30d em valor desconhecido", () => {
     expect(youtubePeriodOf("7d")).toBe("7d");
     expect(youtubePeriodOf("90d")).toBe("90d");
-    expect(youtubePeriodOf("12m")).toBe("30d");
+    expect(youtubePeriodOf("12m")).toBe("12m");
     expect(youtubePeriodOf(undefined)).toBe("30d");
   });
 
@@ -228,5 +252,46 @@ describe("credenciais coladas (401 invalid_client)", () => {
 
   it("normalizeCredential tira espaços e quebras da cópia manual", () => {
     expect(normalizeCredential(" GOCSPX-abc\n def ")).toBe("GOCSPX-abcdef");
+  });
+});
+
+describe("expansão analíticos", () => {
+  it("aggregateMonthly soma por mês mantendo saldo acumulado", () => {
+    const series = parseAnalyticsSeries(
+      { rows: [["2026-11-30", 10, 60, 1, 0, 0, 2, 0], ["2026-12-01", 20, 120, 2, 1, 0, 3, 1]] },
+      "2026-12-01",
+      2
+    );
+    const monthly = aggregateMonthly(series);
+    expect(monthly.map((m) => [m.date, m.views, m.subscribersCumulative])).toEqual([
+      ["2026-11", 10, 2],
+      ["2026-12", 20, 4],
+    ]);
+  });
+
+  it("buildYoutubeTrends calcula variação e null sem base", () => {
+    const totals = seriesTotals(parseAnalyticsSeries({ rows: [["2026-12-25", 150, 0, 0, 0, 0, 0, 0]] }, "2026-12-25", 1));
+    const previous = seriesTotals(parseAnalyticsSeries({ rows: [["2026-12-24", 100, 0, 0, 0, 0, 0, 0]] }, "2026-12-24", 1));
+    const trends = buildYoutubeTrends(totals, previous);
+    expect(trends.find((t) => t.key === "views")?.changePct).toBe(50);
+    expect(trends.find((t) => t.key === "likes")?.changePct).toBeNull();
+  });
+
+  it("parseTrafficSources/Countries traduz e ordena por views", () => {
+    expect(parseTrafficSources({ rows: [["EXT_URL", 5, 10], ["YT_SEARCH", 50, 300]] })[0].label).toBe("Busca do YouTube");
+    expect(parseCountries({ rows: [["BR", 90, 500]] })[0].label).toBe("Brasil");
+  });
+
+  it("parseDemography, parseImpressions, parseVideoAnalytics, duração", () => {
+    expect(parseDemography({ rows: [["age25_34", "male", 40.5]] })[0]).toEqual({
+      ageGroup: "25–34", gender: "Masculino", viewerPercentage: 40.5,
+    });
+    expect(parseImpressions({ rows: [["2026-12-24", 1000, 5], ["2026-12-25", 1000, 7]] })).toEqual({
+      impressions: 2000, ctrPct: 6,
+    });
+    expect(parseImpressions({ rows: [] })).toBeNull();
+    expect(parseVideoAnalytics({ rows: [["abc", 10, 90, 1]] }).get("abc")?.views).toBe(10);
+    expect(parseDurationSeconds("PT12M34S")).toBe(754);
+    expect(parseDurationSeconds("lixo")).toBeNull();
   });
 });
