@@ -24,6 +24,7 @@ import Marketing from "./pages/Marketing";
 import Ads from "./pages/Ads";
 import YouTube from "./pages/YouTube";
 import GoogleAds from "./pages/GoogleAds";
+import MarketingOverview from "./pages/MarketingOverview";
 import { Layout } from "@/components/Layout";
 
 // Authenticated layout wrapper
@@ -72,7 +73,8 @@ const App = () => (
               <Route path="/mentorias" element={<Mentorship />} />
               <Route path="/estrategia" element={<Strategy />} />
               <Route path="/marketing" element={<Marketing />}>
-                <Route index element={<Navigate to="/marketing/instagram" replace />} />
+                <Route index element={<Navigate to="/marketing/visao-geral" replace />} />
+                <Route path="visao-geral" element={<MarketingOverview />} />
                 <Route path="instagram" element={<Instagram />} />
                 <Route path="ads" element={<Ads />} />
                 <Route path="youtube" element={<YouTube />} />
