@@ -30,6 +30,8 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   buildAuthUrl,
   googleErrorSummary,
+  normalizeCredential,
+  validateCredentialShapes,
   parseAnalyticsSeries,
   parseChannel,
   parseUploadVideoIds,
@@ -206,6 +208,16 @@ async function statusOf(
     await saveConnection(db, connection, { oauth_state: state });
     authUrl = buildAuthUrl(connection.client_id, state);
   }
+  // Credencial salva com formato errado (ex.: ID colado no campo do
+  // segredo) só falharia na troca do código; avisa já na tela.
+  const shapeNotice =
+    configured && !connected && connection
+      ? validateCredentialShapes(
+          connection.client_id ?? "",
+          connection.client_secret ?? "",
+          connection.api_key ?? ""
+        )
+      : null;
   return {
     configured,
     connected,
@@ -214,7 +226,7 @@ async function statusOf(
     channelHandle: connection?.channel_handle ?? null,
     connectedAt: connection?.connected_at ?? null,
     authUrl,
-    notice,
+    notice: notice ?? shapeNotice,
   };
 }
 
@@ -397,11 +409,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
 
     if (action === "save_credentials") {
-      const clientId =
-        typeof body.client_id === "string" ? body.client_id.trim() : "";
-      const clientSecret =
-        typeof body.client_secret === "string" ? body.client_secret.trim() : "";
-      const apiKey = typeof body.api_key === "string" ? body.api_key.trim() : "";
+      const clientId = normalizeCredential(
+        typeof body.client_id === "string" ? body.client_id : ""
+      );
+      const clientSecret = normalizeCredential(
+        typeof body.client_secret === "string" ? body.client_secret : ""
+      );
+      const apiKey = normalizeCredential(
+        typeof body.api_key === "string" ? body.api_key : ""
+      );
       if (!clientId || !clientSecret || !apiKey) {
         return json(
           {
@@ -411,15 +427,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
           400
         );
       }
-      if (!clientId.endsWith(".apps.googleusercontent.com")) {
-        return json(
-          {
-            error:
-              "Esse ID do cliente não parece do Google (termina com .apps.googleusercontent.com). Confira se copiou o campo certo.",
-          },
-          400
-        );
-      }
+      const shapeError = validateCredentialShapes(clientId, clientSecret, apiKey);
+      if (shapeError) return json({ error: shapeError }, 400);
       // Testa a chave de API (não bloqueia salvar: o dashboard usa OAuth;
       // a chave inválida vira aviso visível na tela).
       let notice: string | null = null;
@@ -487,10 +496,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
           redirect_uri: YOUTUBE_REDIRECT_URI,
         });
       } catch (err) {
+        const detail = err instanceof Error ? err.message : "erro desconhecido";
+        const hint = detail.includes("invalid_client")
+          ? " Isso quer dizer que o ID ou o segredo salvos não conferem: clique em Trocar credenciais e cole de novo, o segredo começando com GOCSPX- (se o diálogo já fechou, gere um novo em Add secret no Google Cloud)."
+          : "";
         return json(
-          {
-            error: `O Google recusou a troca do código: ${err instanceof Error ? err.message : "erro desconhecido"}`,
-          },
+          { error: `O Google recusou a troca do código: ${detail}.${hint}` },
           400
         );
       }

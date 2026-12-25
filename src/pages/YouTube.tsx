@@ -102,6 +102,7 @@ export default function YouTube() {
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
   const callbackHandled = useRef(false);
 
   const load = useCallback(async (nextPeriod: YoutubePeriod) => {
@@ -154,9 +155,10 @@ export default function YouTube() {
           return load(period);
         })
         .catch((err: unknown) => {
-          toast.error(
-            err instanceof Error ? err.message : "Falha ao autorizar o canal."
-          );
+          const message =
+            err instanceof Error ? err.message : "Falha ao autorizar o canal.";
+          setAuthError(message);
+          toast.error(message);
           return load(period);
         })
         .finally(() => setBusy(false));
@@ -188,6 +190,7 @@ export default function YouTube() {
       setClientSecret("");
       setApiKey("");
       setEditingCredentials(false);
+      setAuthError(null);
       if (status.notice) toast.warning(status.notice);
       else toast.success("Credenciais salvas. Agora autoriza o canal.");
       setState({ kind: "setup", status });
@@ -329,6 +332,7 @@ export default function YouTube() {
 
       {setupStatus && (
         <div className="space-y-4">
+          {authError && <Notice text={authError} />}
           {setupStatus.notice && <Notice text={setupStatus.notice} />}
           {showCredentialForm ? (
             <Card className="max-w-2xl">
@@ -381,7 +385,7 @@ export default function YouTube() {
                     id="yt-client-secret"
                     type="password"
                     autoComplete="off"
-                    placeholder="Cole a chave secreta do cliente"
+                    placeholder="Cole a chave secreta do cliente (começa com GOCSPX-)"
                     value={clientSecret}
                     onChange={(e) => setClientSecret(e.target.value)}
                   />
@@ -392,7 +396,7 @@ export default function YouTube() {
                     id="yt-api-key"
                     type="password"
                     autoComplete="off"
-                    placeholder="Cole a chave de API restrita ao YouTube"
+                    placeholder="Cole a chave de API restrita ao YouTube (começa com AIza)"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
                   />
