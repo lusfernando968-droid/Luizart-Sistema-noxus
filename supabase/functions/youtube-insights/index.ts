@@ -37,6 +37,7 @@ import {
   googleErrorSummary,
   normalizeCredential,
   validateCredentialShapes,
+  parseAnalyticsRows,
   parseAnalyticsSeries,
   parseChannel,
   parseCountries,
@@ -359,7 +360,7 @@ async function buildDashboard(
   now: Date
 ): Promise<YoutubeDashboard> {
   const period = youtubePeriodOf(periodValue);
-  const days = PERIOD_DAYS[period];
+  const isTotal = period === "total";
   const notices: string[] = [];
   const accessToken = await freshAccessToken(db, connection);
 
@@ -385,7 +386,12 @@ async function buildDashboard(
   }
 
   const endDate = saoPauloDateKey(now);
-  const startDate = shiftDateKey(endDate, -(days - 1));
+  // Total: desde a criação do canal (máximo que o Analytics entrega).
+  const startDate = isTotal
+    ? (channel.publishedAt ?? "2005-02-14")
+    : shiftDateKey(endDate, -(PERIOD_DAYS[period] - 1));
+  const days =
+    Math.floor((Date.parse(endDate) - Date.parse(startDate)) / 86400000) + 1;
   const previousEnd = shiftDateKey(startDate, -1);
   const previousStart = shiftDateKey(previousEnd, -(days - 1));
 
@@ -454,12 +460,13 @@ async function buildDashboard(
 
   // Série diária do período + período anterior (tendência), numa chamada só
   // cobrindo os dois intervalos; atraso típico de ~2 dias nos últimos dias.
-  let series = parseAnalyticsSeries(null, endDate, days);
+  let series = isTotal ? [] : parseAnalyticsSeries(null, endDate, days);
   let previousTotals: YoutubeDashboard["previousTotals"] = null;
   try {
     const raw = await googleGet(
       analyticsUrl({
-        startDate: previousStart,
+        // Total não tem período anterior comparável: consulta só a janela.
+        startDate: isTotal ? startDate : previousStart,
         endDate,
         dimensions: "day",
         metrics: ANALYTICS_DAY_METRICS,
@@ -467,8 +474,12 @@ async function buildDashboard(
       }),
       accessToken
     );
-    series = parseAnalyticsSeries(raw, endDate, days);
-    previousTotals = seriesTotals(parseAnalyticsSeries(raw, previousEnd, days));
+    if (isTotal) {
+      series = parseAnalyticsRows(raw);
+    } else {
+      series = parseAnalyticsSeries(raw, endDate, days);
+      previousTotals = seriesTotals(parseAnalyticsSeries(raw, previousEnd, days));
+    }
   } catch (err) {
     notices.push(
       `Gráficos do YouTube Analytics indisponíveis: ${err instanceof Error ? err.message : "erro desconhecido"}`
@@ -546,7 +557,8 @@ async function buildDashboard(
     channel,
     period,
     periodDays: days,
-    series: period === "12m" ? aggregateMonthly(series) : series,
+    since: startDate,
+    series: period === "12m" || isTotal ? aggregateMonthly(series) : series,
     totals,
     previousTotals,
     trends: buildYoutubeTrends(totals, previousTotals),

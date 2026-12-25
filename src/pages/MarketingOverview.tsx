@@ -68,9 +68,10 @@ const PERIODS: { value: OverviewPeriod; label: string }[] = [
   { value: "30d", label: "30 dias" },
   { value: "90d", label: "90 dias" },
   { value: "12m", label: "12 meses" },
+  { value: "total", label: "Total" },
 ];
 
-const PERIOD_DAYS: Record<OverviewPeriod, number> = {
+const PERIOD_DAYS: Record<Exclude<OverviewPeriod, "total">, number> = {
   "7d": 7,
   "30d": 30,
   "90d": 90,
@@ -194,7 +195,13 @@ export default function MarketingOverviewPage() {
   const load = useCallback(async (nextPeriod: OverviewPeriod) => {
     setLoading(true);
     const adsPeriod: AdsPeriod =
-      nextPeriod === "7d" ? "30d" : nextPeriod === "12m" ? "12m" : nextPeriod;
+      nextPeriod === "total"
+        ? "all"
+        : nextPeriod === "7d"
+          ? "30d"
+          : nextPeriod === "12m"
+            ? "12m"
+            : nextPeriod;
     const [ov, ig, yt, meta, google] = await Promise.allSettled([
       fetchMarketingOverview(nextPeriod),
       fetchInstagramDashboard(),
@@ -249,13 +256,53 @@ export default function MarketingOverviewPage() {
     void load(period);
   }, [load, period]);
 
-  const days = PERIOD_DAYS[period];
+  const isTotal = period === "total";
+  const days = isTotal ? null : PERIOD_DAYS[period];
+  const periodSuffix = isTotal
+    ? "total"
+    : days === 365
+      ? "12 meses"
+      : `${days} dias`;
   const base = overview.data?.base ?? null;
   const projection = overview.data?.projection ?? null;
 
   const ig = instagram.data;
   const igPeriod = useMemo(() => {
     if (!ig) return null;
+    if (period === "total") {
+      // Máximo histórico que a função entrega: série mensal (12 meses
+      // em blocos) ou, sem ela, toda a série diária de snapshots.
+      const monthly = ig.growth?.monthly ?? [];
+      if (monthly.length > 0) {
+        const sum = (field: "views" | "reach" | "interactions" | "netFollowers") => {
+          const values = monthly.map((m) => m[field]).filter((v): v is number => v !== null);
+          return values.length ? values.reduce((acc, v) => acc + v, 0) : null;
+        };
+        return {
+          views: sum("views"),
+          reach: sum("reach"),
+          interactions: sum("interactions"),
+          netFollowers: sum("netFollowers"),
+          viewsPrevious: null as number | null,
+          interactionsPrevious: null as number | null,
+          since: monthly[0].since as string | null,
+        };
+      }
+      const daily = ig.growth?.daily ?? [];
+      const sumDaily = (field: "views" | "reach" | "interactions" | "followerDelta") => {
+        const values = daily.map((d) => d[field]).filter((v): v is number => v !== null);
+        return values.length ? values.reduce((acc, v) => acc + v, 0) : null;
+      };
+      return {
+        views: sumDaily("views"),
+        reach: sumDaily("reach"),
+        interactions: sumDaily("interactions"),
+        netFollowers: sumDaily("followerDelta"),
+        viewsPrevious: null as number | null,
+        interactionsPrevious: null as number | null,
+        since: ig.growth?.dailyFrom ?? daily[0]?.date ?? null,
+      };
+    }
     if (period === "12m") {
       const monthly = ig.growth?.monthly ?? [];
       const sum = (field: "views" | "reach" | "interactions" | "netFollowers") => {
@@ -269,6 +316,7 @@ export default function MarketingOverviewPage() {
         netFollowers: sum("netFollowers"),
         viewsPrevious: null as number | null,
         interactionsPrevious: null as number | null,
+        since: monthly[0]?.since ?? null,
       };
     }
     const daily = ig.growth?.daily ?? [];
@@ -282,17 +330,20 @@ export default function MarketingOverviewPage() {
           netFollowers: ig.metrics.netFollowers,
           viewsPrevious: null,
           interactionsPrevious: null,
+          since: null,
         };
       }
-      return { views: null, reach: null, interactions: null, netFollowers: null, viewsPrevious: null, interactionsPrevious: null };
+      return { views: null, reach: null, interactions: null, netFollowers: null, viewsPrevious: null, interactionsPrevious: null, since: null };
     }
+    const windowDays = days ?? 30;
     return {
-      views: igWindowSum(daily, "views", days, 0),
-      reach: igWindowSum(daily, "reach", days, 0),
-      interactions: igWindowSum(daily, "interactions", days, 0),
-      netFollowers: igWindowSum(daily, "followerDelta", days, 0),
-      viewsPrevious: igWindowSum(daily, "views", days * 2, days),
-      interactionsPrevious: igWindowSum(daily, "interactions", days * 2, days),
+      views: igWindowSum(daily, "views", windowDays, 0),
+      reach: igWindowSum(daily, "reach", windowDays, 0),
+      interactions: igWindowSum(daily, "interactions", windowDays, 0),
+      netFollowers: igWindowSum(daily, "followerDelta", windowDays, 0),
+      viewsPrevious: igWindowSum(daily, "views", windowDays * 2, windowDays),
+      interactionsPrevious: igWindowSum(daily, "interactions", windowDays * 2, windowDays),
+      since: daily[Math.max(0, daily.length - windowDays)]?.date ?? null,
     };
   }, [ig, period, days]);
 
@@ -348,6 +399,9 @@ export default function MarketingOverviewPage() {
       </div>
 
       {overview.error && <Notice text={`Base do Noxus: ${overview.error}`} />}
+      {isTotal && (
+        <Notice text="Período total: cada bloco soma desde o início dos dados disponíveis na sua fonte (a data aparece no bloco). Sem comparação com período anterior — não existe um 'antes do total'." />
+      )}
 
       {/* Totais somando plataformas */}
       <section className="space-y-3">
@@ -361,9 +415,13 @@ export default function MarketingOverviewPage() {
             sub={`Instagram ${formatCount(ig?.profile.followersCount)} · YouTube ${formatCount(yt?.channel.subscribers)} · TikTok não conectado`}
           />
           <Stat
-            label={`Visualizações · ${days === 365 ? "12 meses" : `${days} dias`}`}
+            label={`Visualizações · ${periodSuffix}`}
             value={totalViewsPeriod === null ? "—" : formatCount(totalViewsPeriod)}
-            sub={`Instagram ${formatCount(igPeriod?.views)} · YouTube ${formatCount(yt?.totals.views)}`}
+            sub={
+              isTotal
+                ? `Instagram ${formatCount(igPeriod?.views)} (desde ${formatDateBR(igPeriod?.since)}) · YouTube ${formatCount(yt?.totals.views)} (desde ${formatDateBR(yt?.since)})`
+                : `Instagram ${formatCount(igPeriod?.views)} · YouTube ${formatCount(yt?.totals.views)}`
+            }
           />
           <Stat
             label="Clientes cadastrados (Noxus)"
@@ -371,9 +429,10 @@ export default function MarketingOverviewPage() {
             sub={base ? `${formatCount(base.clientsWithPhone)} com telefone · ${formatCount(base.students)} aluno(s)` : undefined}
           />
           <Stat
-            label={`Receita recebida · ${days === 365 ? "12 meses" : `${days} dias`}`}
+            label={`Receita recebida · ${periodSuffix}`}
             value={base ? formatMoney(base.revenue) : "—"}
-            trend={base ? trendLabel(base.revenue, base.revenuePrevious) : undefined}
+            sub={isTotal && base ? `desde ${formatDateBR(base.financialSince)} (1º lançamento)` : undefined}
+            trend={base && !isTotal ? trendLabel(base.revenue, base.revenuePrevious) : undefined}
           />
         </div>
       </section>
@@ -386,20 +445,20 @@ export default function MarketingOverviewPage() {
             <>
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                 <Stat
-                  label="Clientes novos no período"
+                  label={isTotal ? "Clientes novos (total)" : "Clientes novos no período"}
                   value={formatCount(base.newClients)}
-                  trend={trendLabel(base.newClients, base.newClientsPrevious)}
+                  trend={isTotal ? undefined : trendLabel(base.newClients, base.newClientsPrevious)}
                 />
                 <Stat
-                  label="Agendamentos no período"
+                  label={isTotal ? "Agendamentos (total)" : "Agendamentos no período"}
                   value={formatCount(base.appointments)}
-                  trend={trendLabel(base.appointments, base.appointmentsPrevious)}
+                  trend={isTotal ? undefined : trendLabel(base.appointments, base.appointmentsPrevious)}
                 />
                 <Stat
                   label="Sessões concluídas"
                   value={formatCount(base.completedSessions)}
                   sub={`${formatCount(base.distinctClientsServed)} pessoa(s) distinta(s)`}
-                  trend={trendLabel(base.completedSessions, base.completedSessionsPrevious)}
+                  trend={isTotal ? undefined : trendLabel(base.completedSessions, base.completedSessionsPrevious)}
                 />
                 <Stat
                   label="Ticket médio / sessão"
@@ -432,13 +491,16 @@ export default function MarketingOverviewPage() {
                   </ul>
                   <p className="mt-2 text-xs text-muted-foreground">
                     Base registrada desde {formatDateBR(base.clientsSince)} (cadastros) ·{" "}
-                    {formatDateBR(base.appointmentsSince)} (agendamentos).
+                    {formatDateBR(base.appointmentsSince)} (agendamentos) ·{" "}
+                    {formatDateBR(base.financialSince)} (financeiro).
                   </p>
                 </div>
               </div>
               <div className="h-52">
                 <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Últimos 12 meses — clientes novos e sessões concluídas
+                  {isTotal
+                    ? "Histórico completo — clientes novos e sessões concluídas por mês"
+                    : "Últimos 12 meses — clientes novos e sessões concluídas"}
                 </p>
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={base.monthly}>
@@ -518,13 +580,20 @@ export default function MarketingOverviewPage() {
             {ig ? (
               <div className="grid grid-cols-2 gap-3">
                 <Stat label="Seguidores" value={formatCount(ig.profile.followersCount)} sub={`@${ig.username}`} />
+                {isTotal && (
+                  <p className="col-span-2 text-xs text-muted-foreground">
+                    Views/alcance/interações somam o máximo histórico que a API entrega aqui,
+                    desde {formatDateBR(igPeriod?.since)} — o Instagram não expõe o acumulado
+                    desde a criação da conta.
+                  </p>
+                )}
                 <Stat
-                  label="Saldo de seguidores no período"
+                  label={isTotal ? "Saldo de seguidores (total medido)" : "Saldo de seguidores no período"}
                   value={igPeriod?.netFollowers == null ? "—" : `${igPeriod.netFollowers >= 0 ? "+" : ""}${formatCount(igPeriod.netFollowers)}`}
                 />
-                <Stat label="Views no período" value={formatCount(igPeriod?.views)} trend={igPeriod?.views != null && igPeriod.viewsPrevious != null ? trendLabel(igPeriod.views, igPeriod.viewsPrevious) : undefined} />
-                <Stat label="Alcance no período" value={formatCount(igPeriod?.reach)} />
-                <Stat label="Interações no período" value={formatCount(igPeriod?.interactions)} trend={igPeriod?.interactions != null && igPeriod.interactionsPrevious != null ? trendLabel(igPeriod.interactions, igPeriod.interactionsPrevious) : undefined} />
+                <Stat label={isTotal ? "Views (total medido)" : "Views no período"} value={formatCount(igPeriod?.views)} trend={igPeriod?.views != null && igPeriod.viewsPrevious != null ? trendLabel(igPeriod.views, igPeriod.viewsPrevious) : undefined} />
+                <Stat label={isTotal ? "Alcance (total medido)" : "Alcance no período"} value={formatCount(igPeriod?.reach)} />
+                <Stat label={isTotal ? "Interações (total medido)" : "Interações no período"} value={formatCount(igPeriod?.interactions)} trend={igPeriod?.interactions != null && igPeriod.interactionsPrevious != null ? trendLabel(igPeriod.interactions, igPeriod.interactionsPrevious) : undefined} />
               </div>
             ) : (
               !instagram.error && <NotConnected label="Instagram" to="/marketing/instagram" />
@@ -539,8 +608,12 @@ export default function MarketingOverviewPage() {
             {yt ? (
               <div className="grid grid-cols-2 gap-3">
                 <Stat label="Inscritos" value={formatCount(yt.channel.subscribers)} sub={yt.channel.handle ?? yt.channel.title} />
-                <Stat label="Saldo de inscritos no período" value={`${yt.totals.subscribersNet >= 0 ? "+" : ""}${formatCount(yt.totals.subscribersNet)}`} />
-                <Stat label="Views no período" value={formatCount(yt.totals.views)} />
+                <Stat label={isTotal ? "Saldo de inscritos (total)" : "Saldo de inscritos no período"} value={`${yt.totals.subscribersNet >= 0 ? "+" : ""}${formatCount(yt.totals.subscribersNet)}`} />
+                <Stat
+                  label={isTotal ? "Views (total)" : "Views no período"}
+                  value={formatCount(yt.totals.views)}
+                  sub={isTotal ? `desde ${formatDateBR(yt.since)} (criação do canal)` : undefined}
+                />
                 <Stat label="Views totais do canal" value={formatCount(yt.channel.totalViews)} sub={`${formatCount(yt.channel.videoCount)} vídeos`} />
               </div>
             ) : (
@@ -556,7 +629,7 @@ export default function MarketingOverviewPage() {
             {meta ? (
               <>
                 <div className="grid grid-cols-2 gap-3">
-                  <Stat label="Gasto no período" value={formatMoney(meta.totals.spend, meta.account?.currency ?? "BRL")} sub={meta.account?.name ?? undefined} />
+                  <Stat label={isTotal ? "Gasto (total)" : "Gasto no período"} value={formatMoney(meta.totals.spend, meta.account?.currency ?? "BRL")} sub={meta.account?.name ?? undefined} />
                   <Stat label="Impressões" value={formatCount(meta.totals.impressions)} />
                   <Stat label="Cliques" value={formatCount(meta.totals.clicks)} />
                   <Stat
@@ -564,6 +637,11 @@ export default function MarketingOverviewPage() {
                     value={`${meta.totals.ctr === null ? "—" : `${meta.totals.ctr.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`} · ${formatMoney(meta.totals.cpc, meta.account?.currency ?? "BRL")}`}
                   />
                 </div>
+                {isTotal && (
+                  <p className="text-xs text-muted-foreground">
+                    Período máximo da Meta (maximum): todo o histórico de anúncios da conta.
+                  </p>
+                )}
                 {period === "7d" && (
                   <p className="text-xs text-muted-foreground">
                     A API de anúncios da Meta não entrega janela de 7 dias aqui — mostrando 30 dias.
@@ -581,8 +659,9 @@ export default function MarketingOverviewPage() {
           <CardContent className="space-y-3">
             {googleAds.error && <Notice text={googleAds.error} />}
             {google ? (
+              <>
               <div className="grid grid-cols-2 gap-3">
-                <Stat label="Gasto no período" value={formatMoney(google.totals.cost, google.account.currency ?? "BRL")} sub={google.account.name ?? undefined} />
+                <Stat label={isTotal ? "Gasto (total)" : "Gasto no período"} value={formatMoney(google.totals.cost, google.account.currency ?? "BRL")} sub={google.account.name ?? undefined} />
                 <Stat label="Impressões" value={formatCount(google.totals.impressions)} />
                 <Stat label="Cliques" value={formatCount(google.totals.clicks)} />
                 <Stat
@@ -590,6 +669,16 @@ export default function MarketingOverviewPage() {
                   value={`${google.totals.ctr === null ? "—" : `${(google.totals.ctr * 100).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`} · ${formatMoney(google.totals.averageCpc, google.account.currency ?? "BRL")}`}
                 />
               </div>
+              {isTotal && (
+                <p className="text-xs text-muted-foreground">
+                  Desde o início da conta
+                  {google.series[0]
+                    ? ` (primeira entrega em ${formatDateBR(google.series[0].date)})`
+                    : ""}
+                  .
+                </p>
+              )}
+              </>
             ) : (
               googleAdsConnected === false && <NotConnected label="Google Ads" to="/marketing/google-ads" />
             )}
@@ -630,7 +719,7 @@ export default function MarketingOverviewPage() {
 
       {/* Funil resumido */}
       <Card>
-        <BlockHeader icon={Eye} title="Funil resumido do período" to="/marketing/instagram" linkLabel="Detalhes" />
+        <BlockHeader icon={Eye} title={isTotal ? "Funil resumido (total)" : "Funil resumido do período"} to="/marketing/instagram" linkLabel="Detalhes" />
         <CardContent className="space-y-3">
           <div className="space-y-2">
             {funnel.map((step) => (
@@ -662,7 +751,9 @@ export default function MarketingOverviewPage() {
           <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <CalendarCheck className="h-3.5 w-3.5" />
             <UserPlus className="h-3.5 w-3.5" />
-            Período: {overview.data ? `${formatDateBR(overview.data.range.since)} a ${formatDateBR(overview.data.range.until)}` : "—"}
+            {isTotal ? "Total da base Noxus: " : "Período: "}
+            {overview.data ? `${formatDateBR(overview.data.range.since)} a ${formatDateBR(overview.data.range.until)}` : "—"}
+            {isTotal ? " (plataformas contam desde a data de cada bloco)" : ""}
             {loading ? " · atualizando…" : ""}
           </p>
         </CardContent>

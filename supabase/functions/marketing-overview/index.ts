@@ -13,10 +13,12 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   buildBaseOverview,
   buildCareerProjection,
+  earliestRecordDate,
   OVERVIEW_PERIOD_DAYS,
   overviewPeriodOf,
   periodRange,
   saoPauloDateKey,
+  totalRange,
   type AppointmentRow,
   type ClientRow,
   type FinancialRow,
@@ -164,10 +166,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
     body = {};
   }
   const period = overviewPeriodOf(body.period);
-  const days = OVERVIEW_PERIOD_DAYS[period];
   const now = new Date();
   const todayKey = saoPauloDateKey(now);
-  const range = periodRange(todayKey, days);
 
   try {
     const [clients, appointments, financial] = await Promise.all([
@@ -176,9 +176,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
       fetchAll<FinancialRow>(db, "financial_transactions", "date, type, status, value, category"),
     ]);
 
+    // Total conta desde o primeiro registro disponível no Noxus.
+    const range =
+      period === "total"
+        ? totalRange(todayKey, earliestRecordDate(clients, appointments, financial))
+        : periodRange(todayKey, OVERVIEW_PERIOD_DAYS[period]);
     const overview: MarketingOverview = {
       period,
-      periodDays: days,
+      periodDays: range.days,
       range,
       base: buildBaseOverview(clients, appointments, financial, range, todayKey),
       projection: buildCareerProjection(appointments, todayKey),

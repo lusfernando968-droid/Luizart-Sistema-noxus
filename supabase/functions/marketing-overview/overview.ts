@@ -9,9 +9,9 @@
 // zero inventado. A projeção de carreira é ESTIMATIVA com premissas
 // abertas, separada dos clientes cadastrados reais.
 
-export type OverviewPeriod = "7d" | "30d" | "90d" | "12m";
+export type OverviewPeriod = "7d" | "30d" | "90d" | "12m" | "total";
 
-export const OVERVIEW_PERIOD_DAYS: Record<OverviewPeriod, number> = {
+export const OVERVIEW_PERIOD_DAYS: Record<Exclude<OverviewPeriod, "total">, number> = {
   "7d": 7,
   "30d": 30,
   "90d": 90,
@@ -19,7 +19,9 @@ export const OVERVIEW_PERIOD_DAYS: Record<OverviewPeriod, number> = {
 };
 
 export function overviewPeriodOf(value: unknown): OverviewPeriod {
-  return value === "7d" || value === "90d" || value === "12m" ? value : "30d";
+  return value === "7d" || value === "90d" || value === "12m" || value === "total"
+    ? value
+    : "30d";
 }
 
 /** Data de hoje em America/Sao_Paulo como YYYY-MM-DD. */
@@ -48,6 +50,8 @@ export interface PeriodRange {
   /** Fim do período anterior (dia antes de `since`). */
   previousUntil: string;
   days: number;
+  /** Total: desde o primeiro registro disponível, sem período anterior. */
+  isTotal: boolean;
 }
 
 export function periodRange(todayKey: string, days: number): PeriodRange {
@@ -58,7 +62,43 @@ export function periodRange(todayKey: string, days: number): PeriodRange {
     previousSince: shiftDateKey(since, -days),
     previousUntil: shiftDateKey(since, -1),
     days,
+    isTotal: false,
   };
+}
+
+/**
+ * Período total: do registro mais antigo disponível até hoje. Não há
+ * período anterior comparável — previous* fica vazio (antes do início)
+ * e a tela esconde a tendência com aviso honesto.
+ */
+export function totalRange(todayKey: string, earliestKey: string | null): PeriodRange {
+  const since = earliestKey && earliestKey <= todayKey ? earliestKey : todayKey;
+  const days =
+    Math.floor((Date.parse(todayKey) - Date.parse(since)) / 86400000) + 1;
+  return {
+    since,
+    until: todayKey,
+    previousSince: shiftDateKey(since, -1),
+    previousUntil: shiftDateKey(since, -1),
+    days,
+    isTotal: true,
+  };
+}
+
+/** Registro mais antigo entre clientes, agendamentos e financeiro. */
+export function earliestRecordDate(
+  clients: ClientRow[],
+  appointments: AppointmentRow[],
+  financial: FinancialRow[]
+): string | null {
+  const dates = [
+    ...clients.map((c) => dateKeyOf(c.created_at)),
+    ...appointments.map((a) => dateKeyOf(a.date)),
+    ...financial.map((f) => dateKeyOf(f.date)),
+  ]
+    .filter((d): d is string => d !== null)
+    .sort();
+  return dates[0] ?? null;
 }
 
 export function inRange(dateKey: string | null, since: string, until: string): boolean {
@@ -142,6 +182,8 @@ export interface BaseOverview {
   /** Primeiro cadastro / primeiro agendamento registrados (cobertura). */
   clientsSince: string | null;
   appointmentsSince: string | null;
+  /** Primeiro lançamento financeiro registrado (cobertura da receita). */
+  financialSince: string | null;
   /** Série mensal (últimos 12 meses) p/ gráfico: cadastros e receita. */
   monthly: { label: string; since: string; newClients: number; revenue: number; completedSessions: number }[];
 }
@@ -194,6 +236,27 @@ export function countInactive(
   return count;
 }
 
+/** Meses de calendário entre duas datas (inclusive), recortados nas pontas. */
+export function calendarMonths(
+  sinceKey: string,
+  untilKey: string
+): { since: string; until: string }[] {
+  const months: { since: string; until: string }[] = [];
+  let cursor = `${sinceKey.slice(0, 7)}-01`;
+  while (cursor <= untilKey) {
+    const [year, month] = cursor.split("-").map(Number);
+    const next =
+      month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, "0")}-01`;
+    const monthEnd = shiftDateKey(next, -1);
+    months.push({
+      since: cursor < sinceKey ? sinceKey : cursor,
+      until: monthEnd > untilKey ? untilKey : monthEnd,
+    });
+    cursor = next;
+  }
+  return months;
+}
+
 export function buildBaseOverview(
   clients: ClientRow[],
   appointments: AppointmentRow[],
@@ -228,22 +291,36 @@ export function buildBaseOverview(
   const completed = completedIn(range.since, range.until);
   const revenue = revenueIn(range.since, range.until);
 
-  const monthly = Array.from({ length: 12 }, (_, i) => {
-    const until = shiftDateKey(todayKey, -(11 - i) * 30);
-    const since = shiftDateKey(until, -29);
-    return {
-      label: monthLabel(until),
-      since,
-      newClients: newIn(since, until),
-      revenue: revenueIn(since, until),
-      completedSessions: completedIn(since, until).length,
-    };
-  });
+  // Total: um bloco por mês de calendário, do primeiro registro até
+  // hoje. Demais períodos: últimos 12 blocos de 30 dias.
+  const monthly = range.isTotal
+    ? calendarMonths(range.since, todayKey).map(({ since, until }) => ({
+        label: monthLabel(since),
+        since,
+        newClients: newIn(since, until),
+        revenue: revenueIn(since, until),
+        completedSessions: completedIn(since, until).length,
+      }))
+    : Array.from({ length: 12 }, (_, i) => {
+        const until = shiftDateKey(todayKey, -(11 - i) * 30);
+        const since = shiftDateKey(until, -29);
+        return {
+          label: monthLabel(until),
+          since,
+          newClients: newIn(since, until),
+          revenue: revenueIn(since, until),
+          completedSessions: completedIn(since, until).length,
+        };
+      });
 
   const clientDates = clients.map(createdKey).filter((d): d is string => d !== null).sort();
   const apptDates = appointments
     .map((a) => a.date)
     .filter((d): d is string => typeof d === "string" && d.length === 10)
+    .sort();
+  const financialDates = financial
+    .map((f) => dateKeyOf(f.date))
+    .filter((d): d is string => d !== null)
     .sort();
 
   return {
@@ -266,6 +343,7 @@ export function buildBaseOverview(
     avgTicket: completed.length > 0 ? revenue / completed.length : null,
     clientsSince: clientDates[0] ?? null,
     appointmentsSince: apptDates[0] ?? null,
+    financialSince: financialDates[0] ?? null,
     monthly,
   };
 }
