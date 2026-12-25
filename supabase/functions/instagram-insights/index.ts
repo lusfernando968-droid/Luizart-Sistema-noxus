@@ -37,6 +37,9 @@ import {
   followerGrowthPct,
   mergeDailySeries,
   monthLabel,
+  parseAdAccounts,
+  parseAdsCampaign,
+  parseAdsInsights,
   parseFollowsAndUnfollows,
   parseTimeSeriesInsights,
   reconstructFollowers,
@@ -56,6 +59,7 @@ import {
   periodRange,
   saoPauloDateKey,
   sortTopMedia,
+  type AdsOverview,
   type InstagramDailyPoint,
   type InstagramDashboard,
   type InstagramGrowth,
@@ -697,6 +701,92 @@ async function fetchGrowth(
   };
 }
 
+/**
+ * Meta Ads: tenta ler a conta de anúncios com o token atual. Sem a conta
+ * selecionada/atribuída, devolve connected:false com o motivo — a tela
+ * mostra o passo de conexão, nunca dado inventado.
+ */
+async function fetchAdsOverview(
+  token: string
+): Promise<AdsOverview> {
+  const base: AdsOverview = {
+    connected: false,
+    reason: null,
+    account: null,
+    periodDays: 30,
+    totals: {
+      spend: null, impressions: null, reach: null,
+      clicks: null, ctr: null, cpc: null,
+    },
+    campaigns: [],
+  };
+  let accounts;
+  try {
+    const raw = await graphGet("/me/adaccounts", token, {
+      fields: "id,account_id,name,account_status,currency,amount_spent",
+      limit: "20",
+    });
+    accounts = parseAdAccounts(raw);
+  } catch (err) {
+    return {
+      ...base,
+      reason:
+        "O token atual não enxerga nenhuma conta de anúncios (" +
+        graphErrorSummary(err) +
+        "). Atribua a conta de anúncios ao usuário do sistema Noxus Luizart " +
+        "no portfólio empresarial e gere um token novo selecionando também " +
+        "a conta de anúncios, depois reconecte na aba Instagram.",
+    };
+  }
+  if (accounts.length === 0) {
+    return {
+      ...base,
+      reason:
+        "Nenhuma conta de anúncios ligada a este token. Atribua a conta de " +
+        "anúncios ao usuário do sistema Noxus Luizart e gere um token novo " +
+        "selecionando a conta de anúncios.",
+    };
+  }
+  const account = accounts[0];
+  let totals = base.totals;
+  try {
+    const raw = await graphGet(`/${account.id}/insights`, token, {
+      fields: "spend,impressions,reach,clicks,ctr,cpc",
+      date_preset: "last_30d",
+    });
+    totals = parseAdsInsights(raw);
+  } catch {
+    // totais indisponíveis: cards mostram Indisponível
+  }
+  const campaigns: AdsOverview["campaigns"] = [];
+  try {
+    const raw = await graphGet(`/${account.id}/campaigns`, token, {
+      fields: "id,name,status,effective_status,objective",
+      limit: "20",
+    });
+    const list =
+      raw && typeof raw === "object" && Array.isArray((raw as { data?: unknown }).data)
+        ? ((raw as { data: unknown[] }).data)
+        : [];
+    for (const entry of list.slice(0, 10)) {
+      const campaign = parseAdsCampaign(entry);
+      if (!campaign) continue;
+      try {
+        const insightsRaw = await graphGet(`/${campaign.id}/insights`, token, {
+          fields: "spend,impressions,reach,clicks",
+          date_preset: "last_30d",
+        });
+        campaigns.push(parseAdsCampaign(entry, insightsRaw) ?? campaign);
+      } catch {
+        campaigns.push(campaign);
+      }
+    }
+  } catch {
+    // sem campanhas legíveis: lista vazia
+  }
+  return { ...base, connected: true, account, totals, campaigns };
+}
+
 async function buildDashboard(
   db: DbClient,
   connection: ConnectionRow,
@@ -936,6 +1026,25 @@ Deno.serve(async (req: Request): Promise<Response> => {
       // sucesso com a conexão ainda no banco).
       await performDisconnect(db, existing, () => getConnection(db));
       return json(statusOf(null));
+    }
+
+    if (action === "ads") {
+      const connection = await getConnection(db);
+      if (!connection) {
+        return json({
+          connected: false,
+          reason:
+            "Conecte primeiro o Instagram na aba Instagram: o Ads usa o mesmo token do app Noxus Luizart.",
+          account: null,
+          periodDays: 30,
+          totals: {
+            spend: null, impressions: null, reach: null,
+            clicks: null, ctr: null, cpc: null,
+          },
+          campaigns: [],
+        } satisfies AdsOverview);
+      }
+      return json(await fetchAdsOverview(connection.access_token));
     }
 
     if (action === "insights") {

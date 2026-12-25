@@ -5,6 +5,9 @@ import {
   followerGrowthPct,
   mergeDailySeries,
   monthLabel,
+  parseAdAccounts,
+  parseAdsCampaign,
+  parseAdsInsights,
   parseTimeSeriesInsights,
   percentChange,
   reconstructFollowers,
@@ -424,5 +427,52 @@ describe("crescimento / tendência", () => {
     expect(monthLabel("2026-12-24")).toBe("dez/26");
     expect(shiftDateKey("2026-01-01", -1)).toBe("2025-12-31");
     expect(shiftDateKey("2026-12-24", 30)).toBe("2027-01-23");
+  });
+});
+
+describe("meta ads parsing", () => {
+  it("parseia contas de anúncio (amount_spent em centavos)", () => {
+    const accounts = parseAdAccounts({
+      data: [
+        {
+          id: "act_123",
+          name: "Conta Exemplo",
+          account_status: 1,
+          currency: "BRL",
+          amount_spent: "12345",
+        },
+      ],
+    });
+    expect(accounts).toEqual([
+      {
+        id: "act_123",
+        name: "Conta Exemplo",
+        accountStatus: 1,
+        currency: "BRL",
+        amountSpent: 123.45,
+      },
+    ]);
+    expect(parseAdAccounts({ data: [] })).toEqual([]);
+    expect(parseAdAccounts(null)).toEqual([]);
+  });
+
+  it("parseia insights e campanha, null sem dado", () => {
+    const insights = {
+      data: [
+        { spend: "250.50", impressions: "10000", reach: "8000", clicks: "120", ctr: "1.2", cpc: "2.09" },
+      ],
+    };
+    expect(parseAdsInsights(insights)).toMatchObject({
+      spend: 250.5,
+      impressions: 10000,
+      clicks: 120,
+    });
+    expect(parseAdsInsights({ data: [] }).spend).toBeNull();
+    const campaign = parseAdsCampaign(
+      { id: "c1", name: "Campanha", effective_status: "ACTIVE", objective: "OUTCOME_TRAFFIC" },
+      insights
+    );
+    expect(campaign).toMatchObject({ name: "Campanha", status: "ACTIVE", spend: 250.5 });
+    expect(parseAdsCampaign({ name: "sem id" })).toBeNull();
   });
 });

@@ -4,11 +4,15 @@
 // única vez na conexão e nunca é salvo no navegador.
 
 import type {
+  AdsOverview,
   InstagramDashboard,
   InstagramStatus,
 } from "../../supabase/functions/instagram-insights/instagram.ts";
 
 export type {
+  AdsAccount,
+  AdsCampaign,
+  AdsOverview,
   BreakdownRow,
   InstagramDailyPoint,
   InstagramDashboard,
@@ -105,4 +109,16 @@ export function formatPct(value: number | null | undefined): string {
   if (value === null || value === undefined) return "—";
   const sign = value > 0 ? "+" : "";
   return `${sign}${value.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`;
+}
+
+export function fetchAdsOverview(): Promise<AdsOverview> {
+  return callInstagramFunction<AdsOverview>({ action: "ads" });
+}
+
+export function formatMoney(
+  value: number | null | undefined,
+  currency = "BRL"
+): string {
+  if (value === null || value === undefined) return "Indisponível";
+  return value.toLocaleString("pt-BR", { style: "currency", currency });
 }
