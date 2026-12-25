@@ -761,6 +761,8 @@ export function shiftDateKey(dateKey: string, days: number): string {
 // conta conectada + zeros. Erro de verdade vai em `notice`.
 // ---------------------------------------------------------------------------
 
+export type AdsPeriod = "30d" | "90d" | "12m" | "all";
+
 export interface AdsAccount {
   id: string;
   name: string | null;
@@ -769,15 +771,43 @@ export interface AdsAccount {
   amountSpent: number | null;
 }
 
-export interface AdsCampaign {
-  id: string;
-  name: string | null;
-  status: string | null;
-  objective: string | null;
+export interface AdsTotals {
   spend: number | null;
   impressions: number | null;
   reach: number | null;
   clicks: number | null;
+  ctr: number | null;
+  cpc: number | null;
+}
+
+/** Campanha, conjunto ou anúncio (mesma forma, como no Gerenciador). */
+export interface AdsEntity {
+  id: string;
+  name: string | null;
+  status: string | null;
+  objective: string | null;
+  /** Orçamento diário/total em moeda da conta (API manda em centavos). */
+  dailyBudget: number | null;
+  lifetimeBudget: number | null;
+  startTime: string | null;
+  stopTime: string | null;
+  createdTime: string | null;
+  spend: number | null;
+  impressions: number | null;
+  reach: number | null;
+  clicks: number | null;
+  ctr: number | null;
+  cpc: number | null;
+}
+
+export interface AdsAd extends AdsEntity {}
+
+export interface AdsAdSet extends AdsEntity {
+  ads: AdsAd[];
+}
+
+export interface AdsCampaign extends AdsEntity {
+  adsets: AdsAdSet[];
 }
 
 export interface AdsOverview {
@@ -785,26 +815,55 @@ export interface AdsOverview {
   reason: string | null;
   /** Aviso quando conectado mas algo falhou (erro real da Meta). */
   notice?: string | null;
+  /** Todas as contas que o token enxerga (seletor na tela). */
+  accounts: AdsAccount[];
   account: AdsAccount | null;
+  period: AdsPeriod;
   periodDays: number;
-  totals: {
+  totals: AdsTotals;
+  campaigns: AdsCampaign[];
+}
+
+export interface AdsSeriesPoint {
+  date: string;
+  label: string;
+  spend: number;
+  impressions: number;
+  reach: number;
+  clicks: number;
+}
+
+export interface AdsAnalytics {
+  connected: boolean;
+  reason: string | null;
+  notice?: string | null;
+  accounts: AdsAccount[];
+  account: AdsAccount | null;
+  period: AdsPeriod;
+  granularity: "day" | "week" | "month";
+  series: AdsSeriesPoint[];
+  totals: AdsTotals;
+  /** Período anterior de mesma duração (null em "all"). */
+  previousTotals: AdsTotals | null;
+  trendPct: {
     spend: number | null;
     impressions: number | null;
     reach: number | null;
     clicks: number | null;
-    ctr: number | null;
-    cpc: number | null;
   };
-  campaigns: AdsCampaign[];
 }
 
-export const EMPTY_ADS_TOTALS: AdsOverview["totals"] = {
+export const EMPTY_ADS_TOTALS: AdsTotals = {
   spend: null,
   impressions: null,
   reach: null,
   clicks: null,
   ctr: null,
   cpc: null,
+};
+
+export const ZERO_ADS_TOTALS: AdsTotals = {
+  spend: 0, impressions: 0, reach: 0, clicks: 0, ctr: 0, cpc: 0,
 };
 
 function asFloat(value: unknown): number | null {
@@ -840,18 +899,14 @@ export function parseAdAccounts(raw: unknown): AdsAccount[] {
   return accounts;
 }
 
-export const ZERO_ADS_TOTALS: AdsOverview["totals"] = {
-  spend: 0, impressions: 0, reach: 0, clicks: 0, ctr: 0, cpc: 0,
-};
+/** Ordena contas: quem já gastou primeiro (conta antiga antes da nova). */
+export function sortAdAccounts(accounts: AdsAccount[]): AdsAccount[] {
+  return [...accounts].sort(
+    (a, b) => (b.amountSpent ?? 0) - (a.amountSpent ?? 0)
+  );
+}
 
-/** Insights de conta/campanha: data[0] com campos numéricos em string.
- * data:[] é resposta válida de conta sem veiculação = zeros reais.
- * Resposta malformada continua null (Indisponível). */
-export function parseAdsInsights(raw: unknown): AdsOverview["totals"] {
-  const list = asRecord(raw)?.data;
-  if (Array.isArray(list) && list.length === 0) return { ...ZERO_ADS_TOTALS };
-  const row = Array.isArray(list) ? asRecord(list[0]) : null;
-  if (!row) return { ...EMPTY_ADS_TOTALS };
+function totalsFromRow(row: Record<string, unknown>): AdsTotals {
   return {
     spend: asFloat(row.spend),
     impressions: asFloat(row.impressions),
@@ -862,23 +917,147 @@ export function parseAdsInsights(raw: unknown): AdsOverview["totals"] {
   };
 }
 
-/** Campanhas de GET /{ad-account}/campaigns (+ insights mesclados). */
-export function parseAdsCampaign(
+/** Insights de conta/campanha: data[0] com campos numéricos em string.
+ * data:[] é resposta válida de conta sem veiculação = zeros reais.
+ * Resposta malformada continua null (Indisponível). */
+export function parseAdsInsights(raw: unknown): AdsTotals {
+  const list = asRecord(raw)?.data;
+  if (Array.isArray(list) && list.length === 0) return { ...ZERO_ADS_TOTALS };
+  const row = Array.isArray(list) ? asRecord(list[0]) : null;
+  if (!row) return { ...EMPTY_ADS_TOTALS };
+  return totalsFromRow(row);
+}
+
+/** Insights por entidade (level=campaign|adset|ad): mapa id -> totais. */
+export function parseAdsInsightsById(
   raw: unknown,
-  insightsRaw?: unknown
-): AdsCampaign | null {
+  idField: "campaign_id" | "adset_id" | "ad_id"
+): Map<string, AdsTotals> {
+  const map = new Map<string, AdsTotals>();
+  const list = asRecord(raw)?.data;
+  if (!Array.isArray(list)) return map;
+  for (const item of list) {
+    const rec = asRecord(item);
+    const id = rec ? asString(rec[idField]) : null;
+    if (!rec || !id) continue;
+    map.set(id, totalsFromRow(rec));
+  }
+  return map;
+}
+
+function centsToMoney(value: unknown): number | null {
+  const parsed = asFloat(value);
+  return parsed === null ? null : parsed / 100;
+}
+
+/** Entidade de campaigns/adsets/ads (+ métricas mescladas). */
+export function parseAdsEntity(
+  raw: unknown,
+  totals?: AdsTotals
+): AdsEntity | null {
   const rec = asRecord(raw);
   const id = rec ? asString(rec.id) : null;
   if (!rec || !id) return null;
-  const totals = insightsRaw ? parseAdsInsights(insightsRaw) : EMPTY_ADS_TOTALS;
+  const metrics = totals ?? EMPTY_ADS_TOTALS;
   return {
     id,
     name: asString(rec.name),
     status: asString(rec.effective_status) ?? asString(rec.status),
-    objective: asString(rec.objective),
-    spend: totals.spend,
-    impressions: totals.impressions,
-    reach: totals.reach,
-    clicks: totals.clicks,
+    objective: asString(rec.objective) ?? asString(rec.optimization_goal),
+    dailyBudget: centsToMoney(rec.daily_budget),
+    lifetimeBudget: centsToMoney(rec.lifetime_budget),
+    startTime: asString(rec.start_time),
+    stopTime: asString(rec.stop_time) ?? asString(rec.end_time),
+    createdTime: asString(rec.created_time),
+    spend: metrics.spend,
+    impressions: metrics.impressions,
+    reach: metrics.reach,
+    clicks: metrics.clicks,
+    ctr: metrics.ctr,
+    cpc: metrics.cpc,
   };
+}
+
+/** Compat: campanha com insights crus mesclados. */
+export function parseAdsCampaign(
+  raw: unknown,
+  insightsRaw?: unknown
+): AdsCampaign | null {
+  const entity = parseAdsEntity(
+    raw,
+    insightsRaw ? parseAdsInsights(insightsRaw) : undefined
+  );
+  return entity ? { ...entity, adsets: [] } : null;
+}
+
+/** Série temporal de insights com time_increment (date_start por linha). */
+export function parseAdsSeries(
+  raw: unknown,
+  granularity: "day" | "week" | "month"
+): AdsSeriesPoint[] {
+  const list = asRecord(raw)?.data;
+  if (!Array.isArray(list)) return [];
+  const points: AdsSeriesPoint[] = [];
+  for (const item of list) {
+    const rec = asRecord(item);
+    const date = rec ? asString(rec.date_start) : null;
+    if (!rec || !date) continue;
+    const totals = totalsFromRow(rec);
+    points.push({
+      date,
+      label:
+        granularity === "month"
+          ? monthLabel(date)
+          : `${date.slice(8, 10)}/${date.slice(5, 7)}`,
+      spend: totals.spend ?? 0,
+      impressions: totals.impressions ?? 0,
+      reach: totals.reach ?? 0,
+      clicks: totals.clicks ?? 0,
+    });
+  }
+  return points.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** Preenche meses sem veiculação com zero (gráfico contínuo). */
+export function fillMonthlySeries(points: AdsSeriesPoint[]): AdsSeriesPoint[] {
+  if (points.length < 2) return points;
+  const byMonth = new Map(points.map((p) => [p.date.slice(0, 7), p]));
+  const [startYear, startMonth] = points[0].date.split("-").map(Number);
+  const [endYear, endMonth] = points[points.length - 1].date
+    .split("-")
+    .map(Number);
+  const filled: AdsSeriesPoint[] = [];
+  let year = startYear;
+  let month = startMonth;
+  while (year < endYear || (year === endYear && month <= endMonth)) {
+    const key = `${year}-${String(month).padStart(2, "0")}`;
+    filled.push(
+      byMonth.get(key) ?? {
+        date: `${key}-01`,
+        label: monthLabel(`${key}-01`),
+        spend: 0,
+        impressions: 0,
+        reach: 0,
+        clicks: 0,
+      }
+    );
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+  }
+  return filled;
+}
+
+/** Variação % vs período anterior; null quando não dá pra comparar. */
+export function adsTrendPct(
+  current: number | null,
+  previous: number | null | undefined
+): number | null {
+  if (current === null || previous === null || previous === undefined) {
+    return null;
+  }
+  if (previous === 0) return null;
+  return ((current - previous) / previous) * 100;
 }

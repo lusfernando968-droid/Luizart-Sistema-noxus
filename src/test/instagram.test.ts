@@ -5,9 +5,15 @@ import {
   followerGrowthPct,
   mergeDailySeries,
   monthLabel,
+  adsTrendPct,
+  fillMonthlySeries,
   parseAdAccounts,
   parseAdsCampaign,
+  parseAdsEntity,
   parseAdsInsights,
+  parseAdsInsightsById,
+  parseAdsSeries,
+  sortAdAccounts,
   parseTimeSeriesInsights,
   percentChange,
   reconstructFollowers,
@@ -478,5 +484,84 @@ describe("meta ads parsing", () => {
     );
     expect(campaign).toMatchObject({ name: "Campanha", status: "ACTIVE", spend: 250.5 });
     expect(parseAdsCampaign({ name: "sem id" })).toBeNull();
+  });
+});
+
+describe("meta ads drill-down e analíticos", () => {
+  it("ordena contas com gasto primeiro (antiga antes da nova zerada)", () => {
+    const accounts = sortAdAccounts(
+      parseAdAccounts({
+        data: [
+          { id: "act_nova", name: "Luiz Art Ads", amount_spent: "0" },
+          { id: "act_antiga", name: "Luiz Art Ads — antiga", amount_spent: "250000" },
+        ],
+      })
+    );
+    expect(accounts.map((a) => a.id)).toEqual(["act_antiga", "act_nova"]);
+  });
+
+  it("parseia entidade com orçamento em centavos e métricas por id", () => {
+    const byId = parseAdsInsightsById(
+      {
+        data: [
+          {
+            campaign_id: "c1",
+            spend: "83.49",
+            impressions: "10816",
+            reach: "9457",
+            clicks: "487",
+            ctr: "4.5",
+            cpc: "0.17",
+          },
+        ],
+      },
+      "campaign_id"
+    );
+    const entity = parseAdsEntity(
+      {
+        id: "c1",
+        name: "Saga do Coringa",
+        effective_status: "PAUSED",
+        objective: "OUTCOME_TRAFFIC",
+        daily_budget: "2000",
+        start_time: "2026-07-18T11:42:27-0300",
+      },
+      byId.get("c1")
+    );
+    expect(entity).toMatchObject({
+      name: "Saga do Coringa",
+      status: "PAUSED",
+      dailyBudget: 20,
+      spend: 83.49,
+      impressions: 10816,
+      ctr: 4.5,
+    });
+    expect(parseAdsEntity({ name: "sem id" })).toBeNull();
+    expect(parseAdsInsightsById(null, "ad_id").size).toBe(0);
+  });
+
+  it("parseia série mensal e preenche meses sem veiculação", () => {
+    const series = fillMonthlySeries(
+      parseAdsSeries(
+        {
+          data: [
+            { date_start: "2026-03-01", spend: "10", impressions: "100", reach: "90", clicks: "5" },
+            { date_start: "2026-01-01", spend: "30", impressions: "300", reach: "250", clicks: "9" },
+          ],
+        },
+        "month"
+      )
+    );
+    expect(series.map((p) => p.label)).toEqual(["jan/26", "fev/26", "mar/26"]);
+    expect(series[1].spend).toBe(0);
+    expect(series[0].spend).toBe(30);
+  });
+
+  it("tendência vs período anterior, null sem base de comparação", () => {
+    expect(adsTrendPct(150, 100)).toBe(50);
+    expect(adsTrendPct(50, 100)).toBe(-50);
+    expect(adsTrendPct(10, 0)).toBeNull();
+    expect(adsTrendPct(null, 100)).toBeNull();
+    expect(adsTrendPct(10, null)).toBeNull();
   });
 });

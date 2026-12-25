@@ -4,15 +4,24 @@
 // única vez na conexão e nunca é salvo no navegador.
 
 import type {
+  AdsAnalytics,
   AdsOverview,
+  AdsPeriod,
   InstagramDashboard,
   InstagramStatus,
 } from "../../supabase/functions/instagram-insights/instagram.ts";
 
 export type {
   AdsAccount,
+  AdsAd,
+  AdsAdSet,
+  AdsAnalytics,
   AdsCampaign,
+  AdsEntity,
   AdsOverview,
+  AdsPeriod,
+  AdsSeriesPoint,
+  AdsTotals,
   BreakdownRow,
   InstagramDailyPoint,
   InstagramDashboard,
@@ -111,8 +120,26 @@ export function formatPct(value: number | null | undefined): string {
   return `${sign}${value.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`;
 }
 
-export function fetchAdsOverview(): Promise<AdsOverview> {
-  return callInstagramFunction<AdsOverview>({ action: "ads" });
+export function fetchAdsOverview(
+  accountId?: string | null,
+  period: AdsPeriod = "30d"
+): Promise<AdsOverview> {
+  return callInstagramFunction<AdsOverview>({
+    action: "ads",
+    account_id: accountId ?? undefined,
+    period,
+  });
+}
+
+export function fetchAdsAnalytics(
+  accountId?: string | null,
+  period: AdsPeriod = "12m"
+): Promise<AdsAnalytics> {
+  return callInstagramFunction<AdsAnalytics>({
+    action: "ads_analytics",
+    account_id: accountId ?? undefined,
+    period,
+  });
 }
 
 export function formatMoney(
