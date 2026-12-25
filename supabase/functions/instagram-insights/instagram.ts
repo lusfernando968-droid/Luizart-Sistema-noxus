@@ -352,6 +352,55 @@ export function parseDiscoveredIgAccounts(
   return [...found.values()];
 }
 
+/**
+ * IDs de contas IG a partir de GET /debug_token: as permissões
+ * granulares do login unificado (instagram_basic e afins) trazem
+ * target_ids com os IDs das contas do Instagram selecionadas ao gerar
+ * o SUAT. É o caminho que funciona sem pages_show_list nem
+ * business_management (fora da configuração do app).
+ */
+export function parseDebugTokenIgIds(raw: unknown): string[] {
+  const data = asRecord(asRecord(raw)?.data);
+  const granular = data?.granular_scopes;
+  if (!Array.isArray(granular)) return [];
+  const ids = new Set<string>();
+  for (const entry of granular) {
+    const rec = asRecord(entry);
+    const scope = rec ? asString(rec.scope) : null;
+    if (!rec || !scope || !scope.startsWith("instagram_")) continue;
+    const targets = rec.target_ids;
+    if (!Array.isArray(targets)) continue;
+    for (const target of targets) {
+      const id =
+        typeof target === "string"
+          ? target
+          : typeof target === "number"
+            ? String(target)
+            : null;
+      if (id) ids.add(id);
+    }
+  }
+  return [...ids];
+}
+
+/** Junta descobertas de vários caminhos, deduplicando por igUserId. */
+export function mergeDiscoveredIgAccounts(
+  groups: DiscoveredIgAccount[][]
+): DiscoveredIgAccount[] {
+  const found = new Map<string, DiscoveredIgAccount>();
+  for (const group of groups) {
+    for (const account of group) {
+      const existing = found.get(account.igUserId);
+      if (!existing) {
+        found.set(account.igUserId, account);
+      } else if (!existing.username && account.username) {
+        found.set(account.igUserId, { ...existing, username: account.username });
+      }
+    }
+  }
+  return [...found.values()];
+}
+
 /** Prefere a conta do estúdio quando o token enxerga mais de uma. */
 export function pickIgAccount(
   accounts: DiscoveredIgAccount[],

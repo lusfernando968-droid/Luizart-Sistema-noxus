@@ -50,13 +50,13 @@ async function callInstagramFunction<T>(payload: Record<string, unknown>): Promi
     body: JSON.stringify(payload),
   });
   const data = (await res.json().catch(() => null)) as
-    | (T & { error?: string })
+    | (T & { error?: string; detail?: string })
     | null;
   if (!res.ok) {
-    throw new Error(
+    const base =
       data?.error ||
-        "Não consegui falar com o servidor do Instagram. A função já foi publicada no Supabase?"
-    );
+      "Não consegui falar com o servidor do Instagram. A função já foi publicada no Supabase?";
+    throw new Error(data?.detail ? `${base} Diagnóstico: ${data.detail}` : base);
   }
   return data as T;
 }

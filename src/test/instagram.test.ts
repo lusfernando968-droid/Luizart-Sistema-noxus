@@ -3,7 +3,9 @@ import {
   buildMetrics,
   isPlausibleInstagramToken,
   labelViewsByFormat,
+  mergeDiscoveredIgAccounts,
   parseBreakdown,
+  parseDebugTokenIgIds,
   parseDiscoveredIgAccounts,
   parseFollowsAndUnfollows,
   parseMediaItem,
@@ -201,6 +203,35 @@ describe("descoberta da conta IG ligada ao SUAT", () => {
     expect(pickIgAccount(accounts)?.igUserId).toBe("ig-2");
     expect(pickIgAccount([])).toBeNull();
     expect(parseDiscoveredIgAccounts(null, null)).toEqual([]);
+  });
+
+  it("extrai IDs IG dos granular_scopes do debug_token", () => {
+    const debugFixture = {
+      data: {
+        is_valid: true,
+        granular_scopes: [
+          { scope: "instagram_basic", target_ids: ["ig-2", "ig-9"] },
+          { scope: "instagram_manage_comments", target_ids: ["ig-2"] },
+          { scope: "ads_read", target_ids: ["act_123"] },
+          { scope: "instagram_content_publish" },
+        ],
+      },
+    };
+    expect(parseDebugTokenIgIds(debugFixture).sort()).toEqual(["ig-2", "ig-9"]);
+    expect(parseDebugTokenIgIds(null)).toEqual([]);
+    expect(parseDebugTokenIgIds({ data: {} })).toEqual([]);
+  });
+
+  it("mescla descobertas de vários caminhos sem duplicar", () => {
+    const merged = mergeDiscoveredIgAccounts([
+      [{ igUserId: "ig-2", username: null, pageId: null, pageName: null }],
+      [
+        { igUserId: "ig-2", username: "luizzz.art", pageId: null, pageName: null },
+        { igUserId: "ig-1", username: "outra.conta", pageId: "page-1", pageName: null },
+      ],
+    ]);
+    expect(merged).toHaveLength(2);
+    expect(merged.find((a) => a.igUserId === "ig-2")?.username).toBe("luizzz.art");
   });
 
   it("validates plausible tokens", () => {
