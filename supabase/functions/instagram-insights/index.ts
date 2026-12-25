@@ -41,6 +41,8 @@ import {
   parseMediaItem,
   parseDiscoveredIgAccounts,
   parseProfile,
+  parseSystemUserId,
+  parseSystemUserIgAccounts,
   parseTotalValueInsights,
   periodRange,
   saoPauloDateKey,
@@ -233,20 +235,49 @@ function graphErrorSummary(err: unknown): string {
 /**
  * Descobre a conta IG profissional ligada ao SUAT tentando todos os
  * caminhos reais de um token de login unificado:
- *  1. /debug_token — granular_scopes instagram_* trazem target_ids com
- *     os IDs das contas IG selecionadas (não exige pages/business).
- *  2. /me/accounts — páginas com instagram_business_account.
- *  3. /me/businesses — owned/client_instagram_accounts do portfólio.
- *  4. /{business}/owned_instagram_accounts e client_... por portfólio.
+ *  1. Edges do usuário do sistema (o que um SUAT com instagram_basic
+ *     consegue ler): /{su-id}/assigned_instagram_accounts,
+ *     /me/assigned_instagram_accounts, /me/instagram_accounts,
+ *     /{su-id}/instagram_accounts. O su-id vem de /me.
+ *  2. /debug_token — granular_scopes instagram_* com target_ids.
+ *     (Na prática exige app token ou dono/dev do app: erro #100.)
+ *  3. /me/accounts — páginas com instagram_business_account.
+ *  4. /me/businesses + edges owned/client por portfólio.
+ *     (Exige business_management: erro Missing Permission.)
  * Cada candidato é validado em /{ig-id}; prefere @luizzz.art.
  * Erros de cada caminho entram no diagnóstico (nunca o token).
  */
 async function discoverIgAccount(token: string): Promise<DiscoveryResult> {
   const diagnostics: string[] = [];
-  // /me valida o token (usuário do sistema) antes de qualquer descoberta.
-  await graphGet("/me", token, { fields: "id,name" });
+  // /me valida o token e dá o ID do usuário do sistema.
+  const meRaw = await graphGet("/me", token, { fields: "id,name" });
+  const systemUserId = parseSystemUserId(meRaw);
+  diagnostics.push(
+    systemUserId
+      ? `usuário do sistema (/me): id ${systemUserId}`
+      : "usuário do sistema (/me): sem id na resposta"
+  );
 
   const candidateGroups: ReturnType<typeof parseDiscoveredIgAccounts>[] = [];
+
+  const igFields =
+    "id,username,name,profile_picture_url,followers_count,media_count";
+  const systemUserEdges = [
+    ...(systemUserId ? [`/${systemUserId}/assigned_instagram_accounts`] : []),
+    "/me/assigned_instagram_accounts",
+    "/me/instagram_accounts",
+    ...(systemUserId ? [`/${systemUserId}/instagram_accounts`] : []),
+  ];
+  for (const edge of systemUserEdges) {
+    try {
+      const raw = await graphGet(edge, token, { fields: igFields, limit: "50" });
+      const found = parseSystemUserIgAccounts(raw);
+      diagnostics.push(`${edge}: ${found.length} conta(s) IG`);
+      candidateGroups.push(found);
+    } catch (err) {
+      diagnostics.push(`${edge}: erro (${graphErrorSummary(err)})`);
+    }
+  }
 
   try {
     const debugRaw = await graphGet("/debug_token", token, {
