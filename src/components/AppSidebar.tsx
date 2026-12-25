@@ -21,12 +21,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Shield,
-  Megaphone,
   GraduationCap,
   Target,
   Compass,
   Package,
-  Instagram,
+  Megaphone,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -71,7 +70,7 @@ export function AppSidebar() {
     { title: "Estoque", path: "/estoque", icon: Package },
     { title: "Cursos", path: "/cursos", icon: GraduationCap },
     { title: "Mentorias", path: "/mentorias", icon: Target },
-    { title: "Instagram", path: "/instagram", icon: Instagram },
+    { title: "Marketing", path: "/marketing", icon: Megaphone },
   ];
 
   const isDemoMode = localStorage.getItem("noxus_demo_mode") === "true";
@@ -121,7 +120,7 @@ export function AppSidebar() {
         {/* Links de Navegação */}
         <nav className="flex-1 px-3 py-4 space-y-1">
           {navItems.map((item) => {
-            const isActive = location.pathname === item.path;
+            const isActive = location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
             return (
               <NavLink
                 key={item.path}

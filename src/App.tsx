@@ -20,6 +20,8 @@ import Strategy from "./pages/Strategy";
 import Settings from "./pages/Settings";
 import Inventory from "./pages/Inventory";
 import Instagram from "./pages/Instagram";
+import Marketing from "./pages/Marketing";
+import Ads from "./pages/Ads";
 import { Layout } from "@/components/Layout";
 
 // Authenticated layout wrapper
@@ -29,7 +31,7 @@ const AuthLayout = () => {
   const isAssistant = user?.role === 'ASSISTANT' || user?.name?.includes('Gabriel');
   const path = window.location.pathname;
 
-  if (isAssistant && (path === '/dashboard' || path === '/cursos' || path === '/mentorias' || path === '/equipe' || path === '/estrategia' || path === '/estoque' || path === '/instagram')) {
+  if (isAssistant && (path === '/dashboard' || path === '/cursos' || path === '/mentorias' || path === '/equipe' || path === '/estrategia' || path === '/estoque' || path === '/instagram' || path.startsWith('/marketing'))) {
     return <Navigate to="/agenda" replace />;
   }
 
@@ -67,7 +69,12 @@ const App = () => (
               <Route path="/cursos" element={<Courses />} />
               <Route path="/mentorias" element={<Mentorship />} />
               <Route path="/estrategia" element={<Strategy />} />
-              <Route path="/instagram" element={<Instagram />} />
+              <Route path="/marketing" element={<Marketing />}>
+                <Route index element={<Navigate to="/marketing/instagram" replace />} />
+                <Route path="instagram" element={<Instagram />} />
+                <Route path="ads" element={<Ads />} />
+              </Route>
+              <Route path="/instagram" element={<Navigate to="/marketing/instagram" replace />} />
               <Route path="/configuracoes" element={<Settings />} />
             </Route>
 

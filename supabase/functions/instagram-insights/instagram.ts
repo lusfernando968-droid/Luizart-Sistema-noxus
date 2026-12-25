@@ -752,3 +752,126 @@ export function shiftDateKey(dateKey: string, days: number): string {
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
+
+// ---------------------------------------------------------------------------
+// Meta Ads (aba Ads do setor Marketing).
+// ads_read está na configuração do login unificado, mas o token atual foi
+// gerado selecionando só a conta do Instagram: /me/adaccounts responde
+// "(#200) Missing Permissions" (testado em 2026-12-24). Para liberar:
+// atribuir a conta de anúncios ao usuário do sistema "Noxus Luizart" no
+// portfólio e gerar um token novo selecionando também a conta de
+// anúncios. Até lá a tela mostra o passo de conexão, sem dado inventado.
+// ---------------------------------------------------------------------------
+
+export interface AdsAccount {
+  id: string;
+  name: string | null;
+  accountStatus: number | null;
+  currency: string | null;
+  amountSpent: number | null;
+}
+
+export interface AdsCampaign {
+  id: string;
+  name: string | null;
+  status: string | null;
+  objective: string | null;
+  spend: number | null;
+  impressions: number | null;
+  reach: number | null;
+  clicks: number | null;
+}
+
+export interface AdsOverview {
+  connected: boolean;
+  reason: string | null;
+  account: AdsAccount | null;
+  periodDays: number;
+  totals: {
+    spend: number | null;
+    impressions: number | null;
+    reach: number | null;
+    clicks: number | null;
+    ctr: number | null;
+    cpc: number | null;
+  };
+  campaigns: AdsCampaign[];
+}
+
+export const EMPTY_ADS_TOTALS: AdsOverview["totals"] = {
+  spend: null,
+  impressions: null,
+  reach: null,
+  clicks: null,
+  ctr: null,
+  cpc: null,
+};
+
+function asFloat(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/** Contas de anúncio de GET /me/adaccounts. */
+export function parseAdAccounts(raw: unknown): AdsAccount[] {
+  const list = asRecord(raw)?.data;
+  if (!Array.isArray(list)) return [];
+  const accounts: AdsAccount[] = [];
+  for (const item of list) {
+    const rec = asRecord(item);
+    const id = rec ? asString(rec.id) : null;
+    if (!rec || !id) continue;
+    accounts.push({
+      id,
+      name: asString(rec.name),
+      accountStatus: asNumber(rec.account_status),
+      currency: asString(rec.currency),
+      // amount_spent vem em centavos da moeda da conta.
+      amountSpent:
+        asFloat(rec.amount_spent) !== null
+          ? (asFloat(rec.amount_spent) as number) / 100
+          : null,
+    });
+  }
+  return accounts;
+}
+
+/** Insights de conta/campanha: data[0] com campos numéricos em string. */
+export function parseAdsInsights(raw: unknown): AdsOverview["totals"] {
+  const list = asRecord(raw)?.data;
+  const row = Array.isArray(list) ? asRecord(list[0]) : null;
+  if (!row) return { ...EMPTY_ADS_TOTALS };
+  return {
+    spend: asFloat(row.spend),
+    impressions: asFloat(row.impressions),
+    reach: asFloat(row.reach),
+    clicks: asFloat(row.clicks),
+    ctr: asFloat(row.ctr),
+    cpc: asFloat(row.cpc),
+  };
+}
+
+/** Campanhas de GET /{ad-account}/campaigns (+ insights mesclados). */
+export function parseAdsCampaign(
+  raw: unknown,
+  insightsRaw?: unknown
+): AdsCampaign | null {
+  const rec = asRecord(raw);
+  const id = rec ? asString(rec.id) : null;
+  if (!rec || !id) return null;
+  const totals = insightsRaw ? parseAdsInsights(insightsRaw) : EMPTY_ADS_TOTALS;
+  return {
+    id,
+    name: asString(rec.name),
+    status: asString(rec.effective_status) ?? asString(rec.status),
+    objective: asString(rec.objective),
+    spend: totals.spend,
+    impressions: totals.impressions,
+    reach: totals.reach,
+    clicks: totals.clicks,
+  };
+}
