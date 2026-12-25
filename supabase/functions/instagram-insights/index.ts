@@ -37,9 +37,15 @@ import {
   followerGrowthPct,
   mergeDailySeries,
   monthLabel,
+  adsTrendPct,
+  EMPTY_ADS_TOTALS,
+  fillMonthlySeries,
   parseAdAccounts,
-  parseAdsCampaign,
+  parseAdsEntity,
   parseAdsInsights,
+  parseAdsInsightsById,
+  parseAdsSeries,
+  sortAdAccounts,
   parseFollowsAndUnfollows,
   parseTimeSeriesInsights,
   reconstructFollowers,
@@ -59,7 +65,15 @@ import {
   periodRange,
   saoPauloDateKey,
   sortTopMedia,
+  type AdsAccount,
+  type AdsAd,
+  type AdsAdSet,
+  type AdsAnalytics,
+  type AdsCampaign,
   type AdsOverview,
+  type AdsPeriod,
+  type AdsSeriesPoint,
+  type AdsTotals,
   type InstagramDailyPoint,
   type InstagramDashboard,
   type InstagramGrowth,
@@ -702,34 +716,73 @@ async function fetchGrowth(
 }
 
 /**
- * Meta Ads: tenta ler a conta de anúncios com o token atual. Sem a conta
- * selecionada/atribuída, devolve connected:false com o motivo — a tela
- * mostra o passo de conexão, nunca dado inventado.
+ * Meta Ads: lê TODAS as contas que o token enxerga (seletor na tela;
+ * padrão = conta com gasto, ex. a antiga antes da nova zerada).
+ * Sem conta no token, connected:false com o motivo — nunca dado inventado.
+ * Erro real da Meta vai em `notice`, visível na tela.
  */
-async function fetchAdsOverview(
-  token: string
-): Promise<AdsOverview> {
-  const base: AdsOverview = {
-    connected: false,
-    reason: null,
-    account: null,
-    periodDays: 30,
-    totals: {
-      spend: null, impressions: null, reach: null,
-      clicks: null, ctr: null, cpc: null,
-    },
-    campaigns: [],
-  };
-  let accounts;
+
+const ADS_PERIOD_DAYS: Record<AdsPeriod, number> = {
+  "30d": 30,
+  "90d": 90,
+  "12m": 365,
+  all: 0,
+};
+
+function adsPeriodOf(value: unknown): AdsPeriod {
+  return value === "90d" || value === "12m" || value === "all"
+    ? value
+    : "30d";
+}
+
+/** Parâmetros de período da Graph API para insights de Ads. */
+function adsPeriodParams(
+  period: AdsPeriod,
+  now: Date
+): Record<string, string> {
+  if (period === "30d") return { date_preset: "last_30d" };
+  if (period === "90d") return { date_preset: "last_90d" };
+  if (period === "all") return { date_preset: "maximum" };
+  const until = saoPauloDateKey(now);
+  const since = shiftDateKey(until, -364);
+  return { time_range: JSON.stringify({ since, until }) };
+}
+
+/** Período anterior de mesma duração (null em "all": sem comparação). */
+function adsPreviousPeriodParams(
+  period: AdsPeriod,
+  now: Date
+): Record<string, string> | null {
+  if (period === "all") return null;
+  const days = ADS_PERIOD_DAYS[period];
+  const until = shiftDateKey(saoPauloDateKey(now), -days);
+  const since = shiftDateKey(until, -(days - 1));
+  return { time_range: JSON.stringify({ since, until }) };
+}
+
+interface AdsAccountsResult {
+  accounts: AdsAccount[];
+  account: AdsAccount | null;
+  reason: string | null;
+  notice: string | null;
+}
+
+async function resolveAdsAccount(
+  token: string,
+  requestedAccountId: unknown
+): Promise<AdsAccountsResult> {
+  let accounts: AdsAccount[];
   try {
     const raw = await graphGet("/me/adaccounts", token, {
       fields: "id,account_id,name,account_status,currency,amount_spent",
-      limit: "20",
+      limit: "50",
     });
-    accounts = parseAdAccounts(raw);
+    accounts = sortAdAccounts(parseAdAccounts(raw));
   } catch (err) {
     return {
-      ...base,
+      accounts: [],
+      account: null,
+      notice: null,
       reason:
         "O token atual não enxerga nenhuma conta de anúncios (" +
         graphErrorSummary(err) +
@@ -740,57 +793,264 @@ async function fetchAdsOverview(
   }
   if (accounts.length === 0) {
     return {
-      ...base,
+      accounts: [],
+      account: null,
+      notice: null,
       reason:
         "Nenhuma conta de anúncios ligada a este token. Atribua a conta de " +
         "anúncios ao usuário do sistema Noxus Luizart e gere um token novo " +
         "selecionando a conta de anúncios.",
     };
   }
-  const account = accounts[0];
+  const requested =
+    typeof requestedAccountId === "string" ? requestedAccountId : null;
+  const chosen = requested
+    ? accounts.find((a) => a.id === requested)
+    : undefined;
+  return {
+    accounts,
+    account: chosen ?? accounts[0],
+    reason: null,
+    notice:
+      requested && !chosen
+        ? "A conta pedida não está neste token; mostrando a conta padrão. " +
+          "Gere um token novo marcando todas as contas para vê-las aqui."
+        : null,
+  };
+}
+
+function adsList(raw: unknown): Record<string, unknown>[] {
+  const list =
+    raw && typeof raw === "object" && Array.isArray((raw as { data?: unknown }).data)
+      ? ((raw as { data: unknown[] }).data)
+      : [];
+  return list.filter(
+    (item): item is Record<string, unknown> =>
+      Boolean(item) && typeof item === "object" && !Array.isArray(item)
+  );
+}
+
+const ADS_METRIC_FIELDS = "spend,impressions,reach,clicks,ctr,cpc";
+
+async function fetchAdsOverview(
+  token: string,
+  requestedAccountId: unknown,
+  period: AdsPeriod,
+  now: Date
+): Promise<AdsOverview> {
+  const base: AdsOverview = {
+    connected: false,
+    reason: null,
+    notice: null,
+    accounts: [],
+    account: null,
+    period,
+    periodDays: ADS_PERIOD_DAYS[period],
+    totals: { ...EMPTY_ADS_TOTALS },
+    campaigns: [],
+  };
+  const resolved = await resolveAdsAccount(token, requestedAccountId);
+  if (!resolved.account) {
+    return { ...base, accounts: resolved.accounts, reason: resolved.reason };
+  }
+  const account = resolved.account;
+  const notices: string[] = resolved.notice ? [resolved.notice] : [];
+  const periodParams = adsPeriodParams(period, now);
+
   let totals = base.totals;
-  const notices: string[] = [];
   try {
     const raw = await graphGet(`/${account.id}/insights`, token, {
-      fields: "spend,impressions,reach,clicks,ctr,cpc",
-      date_preset: "last_30d",
+      fields: ADS_METRIC_FIELDS,
+      ...periodParams,
     });
     totals = parseAdsInsights(raw);
   } catch (err) {
     notices.push("Insights indisponíveis: " + graphErrorSummary(err));
   }
-  const campaigns: AdsOverview["campaigns"] = [];
+
+  // Drill-down como no Gerenciador: campanhas -> conjuntos -> anúncios.
+  // Métricas por nível numa chamada cada (level=campaign|adset|ad).
+  const campaigns: AdsCampaign[] = [];
   try {
-    const raw = await graphGet(`/${account.id}/campaigns`, token, {
-      fields: "id,name,status,effective_status,objective",
-      limit: "20",
-    });
-    const list =
-      raw && typeof raw === "object" && Array.isArray((raw as { data?: unknown }).data)
-        ? ((raw as { data: unknown[] }).data)
-        : [];
-    for (const entry of list.slice(0, 10)) {
-      const campaign = parseAdsCampaign(entry);
-      if (!campaign) continue;
-      try {
-        const insightsRaw = await graphGet(`/${campaign.id}/insights`, token, {
-          fields: "spend,impressions,reach,clicks",
-          date_preset: "last_30d",
-        });
-        campaigns.push(parseAdsCampaign(entry, insightsRaw) ?? campaign);
-      } catch {
-        campaigns.push(campaign);
-      }
+    const [campaignsRaw, adsetsRaw, adsRaw, campaignInsights, adsetInsights, adInsights] =
+      await Promise.all([
+        graphGet(`/${account.id}/campaigns`, token, {
+          fields:
+            "id,name,status,effective_status,objective,daily_budget,lifetime_budget,start_time,stop_time,created_time",
+          limit: "200",
+        }),
+        graphGet(`/${account.id}/adsets`, token, {
+          fields:
+            "id,name,status,effective_status,campaign_id,optimization_goal,daily_budget,lifetime_budget,start_time,end_time,created_time",
+          limit: "500",
+        }),
+        graphGet(`/${account.id}/ads`, token, {
+          fields:
+            "id,name,status,effective_status,campaign_id,adset_id,created_time",
+          limit: "500",
+        }),
+        graphGet(`/${account.id}/insights`, token, {
+          level: "campaign",
+          fields: `campaign_id,${ADS_METRIC_FIELDS}`,
+          limit: "500",
+          ...periodParams,
+        }).catch(() => null),
+        graphGet(`/${account.id}/insights`, token, {
+          level: "adset",
+          fields: `adset_id,${ADS_METRIC_FIELDS}`,
+          limit: "500",
+          ...periodParams,
+        }).catch(() => null),
+        graphGet(`/${account.id}/insights`, token, {
+          level: "ad",
+          fields: `ad_id,${ADS_METRIC_FIELDS}`,
+          limit: "500",
+          ...periodParams,
+        }).catch(() => null),
+      ]);
+    const campaignMetrics = parseAdsInsightsById(campaignInsights, "campaign_id");
+    const adsetMetrics = parseAdsInsightsById(adsetInsights, "adset_id");
+    const adMetrics = parseAdsInsightsById(adInsights, "ad_id");
+
+    const adsByAdset = new Map<string, AdsAd[]>();
+    for (const entry of adsList(adsRaw)) {
+      const ad = parseAdsEntity(entry, adMetrics.get(String(entry.id)));
+      if (!ad) continue;
+      const adsetId = typeof entry.adset_id === "string" ? entry.adset_id : "";
+      const list = adsByAdset.get(adsetId) ?? [];
+      list.push(ad);
+      adsByAdset.set(adsetId, list);
     }
+    const adsetsByCampaign = new Map<string, AdsAdSet[]>();
+    for (const entry of adsList(adsetsRaw)) {
+      const entity = parseAdsEntity(entry, adsetMetrics.get(String(entry.id)));
+      if (!entity) continue;
+      const adset: AdsAdSet = {
+        ...entity,
+        ads: (adsByAdset.get(entity.id) ?? []).sort(
+          (a, b) => (b.spend ?? 0) - (a.spend ?? 0)
+        ),
+      };
+      const campaignId =
+        typeof entry.campaign_id === "string" ? entry.campaign_id : "";
+      const list = adsetsByCampaign.get(campaignId) ?? [];
+      list.push(adset);
+      adsetsByCampaign.set(campaignId, list);
+    }
+    for (const entry of adsList(campaignsRaw)) {
+      const entity = parseAdsEntity(
+        entry,
+        campaignMetrics.get(String(entry.id))
+      );
+      if (!entity) continue;
+      campaigns.push({
+        ...entity,
+        adsets: (adsetsByCampaign.get(entity.id) ?? []).sort(
+          (a, b) => (b.spend ?? 0) - (a.spend ?? 0)
+        ),
+      });
+    }
+    campaigns.sort((a, b) => (b.spend ?? 0) - (a.spend ?? 0));
   } catch (err) {
     notices.push("Campanhas indisponíveis: " + graphErrorSummary(err));
   }
+
   return {
     ...base,
     connected: true,
+    accounts: resolved.accounts,
     account,
     totals,
     campaigns,
+    notice: notices.length ? notices.join(" ") : null,
+  };
+}
+
+/** Subaba Analíticos: série longa (time_increment) + tendência. */
+async function fetchAdsAnalytics(
+  token: string,
+  requestedAccountId: unknown,
+  period: AdsPeriod,
+  now: Date
+): Promise<AdsAnalytics> {
+  const granularity: AdsAnalytics["granularity"] =
+    period === "30d" ? "day" : period === "90d" ? "week" : "month";
+  const base: AdsAnalytics = {
+    connected: false,
+    reason: null,
+    notice: null,
+    accounts: [],
+    account: null,
+    period,
+    granularity,
+    series: [],
+    totals: { ...EMPTY_ADS_TOTALS },
+    previousTotals: null,
+    trendPct: { spend: null, impressions: null, reach: null, clicks: null },
+  };
+  const resolved = await resolveAdsAccount(token, requestedAccountId);
+  if (!resolved.account) {
+    return { ...base, accounts: resolved.accounts, reason: resolved.reason };
+  }
+  const account = resolved.account;
+  const notices: string[] = resolved.notice ? [resolved.notice] : [];
+  const periodParams = adsPeriodParams(period, now);
+  const previousParams = adsPreviousPeriodParams(period, now);
+  const timeIncrement =
+    granularity === "day" ? "1" : granularity === "week" ? "7" : "monthly";
+
+  let series: AdsSeriesPoint[] = [];
+  let totals = base.totals;
+  let previousTotals: AdsTotals | null = null;
+  try {
+    const raw = await graphGet(`/${account.id}/insights`, token, {
+      fields: ADS_METRIC_FIELDS,
+      time_increment: timeIncrement,
+      limit: "1000",
+      ...periodParams,
+    });
+    series = parseAdsSeries(raw, granularity);
+    if (granularity === "month") series = fillMonthlySeries(series);
+  } catch (err) {
+    notices.push("Série histórica indisponível: " + graphErrorSummary(err));
+  }
+  try {
+    const raw = await graphGet(`/${account.id}/insights`, token, {
+      fields: ADS_METRIC_FIELDS,
+      ...periodParams,
+    });
+    totals = parseAdsInsights(raw);
+  } catch (err) {
+    notices.push("Totais indisponíveis: " + graphErrorSummary(err));
+  }
+  if (previousParams) {
+    try {
+      const raw = await graphGet(`/${account.id}/insights`, token, {
+        fields: ADS_METRIC_FIELDS,
+        ...previousParams,
+      });
+      previousTotals = parseAdsInsights(raw);
+    } catch (err) {
+      notices.push(
+        "Período anterior indisponível: " + graphErrorSummary(err)
+      );
+    }
+  }
+
+  return {
+    ...base,
+    connected: true,
+    accounts: resolved.accounts,
+    account,
+    series,
+    totals,
+    previousTotals,
+    trendPct: {
+      spend: adsTrendPct(totals.spend, previousTotals?.spend),
+      impressions: adsTrendPct(totals.impressions, previousTotals?.impressions),
+      reach: adsTrendPct(totals.reach, previousTotals?.reach),
+      clicks: adsTrendPct(totals.clicks, previousTotals?.clicks),
+    },
     notice: notices.length ? notices.join(" ") : null,
   };
 }
@@ -1036,23 +1296,57 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return json(statusOf(null));
     }
 
-    if (action === "ads") {
+    if (action === "ads" || action === "ads_analytics") {
       const connection = await getConnection(db);
+      const period = adsPeriodOf(body.period);
       if (!connection) {
+        const reason =
+          "Conecte primeiro o Instagram na aba Instagram: o Ads usa o mesmo token do app Noxus Luizart.";
+        if (action === "ads_analytics") {
+          return json({
+            connected: false,
+            reason,
+            notice: null,
+            accounts: [],
+            account: null,
+            period,
+            granularity: period === "30d" ? "day" : period === "90d" ? "week" : "month",
+            series: [],
+            totals: { ...EMPTY_ADS_TOTALS },
+            previousTotals: null,
+            trendPct: { spend: null, impressions: null, reach: null, clicks: null },
+          } satisfies AdsAnalytics);
+        }
         return json({
           connected: false,
-          reason:
-            "Conecte primeiro o Instagram na aba Instagram: o Ads usa o mesmo token do app Noxus Luizart.",
+          reason,
+          notice: null,
+          accounts: [],
           account: null,
-          periodDays: 30,
-          totals: {
-            spend: null, impressions: null, reach: null,
-            clicks: null, ctr: null, cpc: null,
-          },
+          period,
+          periodDays: ADS_PERIOD_DAYS[period],
+          totals: { ...EMPTY_ADS_TOTALS },
           campaigns: [],
         } satisfies AdsOverview);
       }
-      return json(await fetchAdsOverview(connection.access_token));
+      if (action === "ads_analytics") {
+        return json(
+          await fetchAdsAnalytics(
+            connection.access_token,
+            body.account_id,
+            period,
+            now
+          )
+        );
+      }
+      return json(
+        await fetchAdsOverview(
+          connection.access_token,
+          body.account_id,
+          period,
+          now
+        )
+      );
     }
 
     if (action === "insights") {
