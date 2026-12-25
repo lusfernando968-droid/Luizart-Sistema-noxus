@@ -475,3 +475,53 @@ export function periodRange(now: Date, days: number): { since: string; until: st
   const sinceDate = new Date(now.getTime() - (days - 1) * 24 * 60 * 60 * 1000);
   return { since: saoPauloDateKey(sinceDate), until };
 }
+
+/** Cliente mínimo para a desconexão (mesmo formato do supabase-js). */
+export interface DisconnectDb {
+  from(table: string): {
+    delete(): {
+      eq(
+        column: string,
+        value: unknown
+      ): PromiseLike<{ error: { message: string } | null }>;
+    };
+  };
+}
+
+/**
+ * Desconecta de verdade: apaga conexão + snapshots CHECANDO o erro de
+ * cada delete (antes o erro era ignorado e a tela fingia sucesso) e
+ * relê a conexão para confirmar que sumiu. Qualquer falha lança erro
+ * claro para a tela mostrar — nunca retorna "desconectado" sem apagar.
+ */
+export async function performDisconnect(
+  db: DisconnectDb,
+  existing: { id: string; username: string } | null,
+  readConnection: () => Promise<unknown | null>
+): Promise<void> {
+  if (!existing) return;
+  const conn = await db
+    .from("instagram_connection")
+    .delete()
+    .eq("id", existing.id);
+  if (conn.error) {
+    throw new Error(
+      `Não consegui apagar a conexão do Instagram: ${conn.error.message}`
+    );
+  }
+  const snaps = await db
+    .from("instagram_snapshots")
+    .delete()
+    .eq("username", existing.username);
+  if (snaps.error) {
+    throw new Error(
+      `Conexão apagada, mas falhou apagar o histórico: ${snaps.error.message}`
+    );
+  }
+  const remaining = await readConnection();
+  if (remaining) {
+    throw new Error(
+      "A conexão do Instagram continua no banco depois do delete. Tente de novo."
+    );
+  }
+}

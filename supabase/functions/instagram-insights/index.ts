@@ -42,6 +42,7 @@ import {
   parseDiscoveredIgAccounts,
   parseProfile,
   parseSystemUserId,
+  performDisconnect,
   parseSystemUserIgAccounts,
   parseTotalValueInsights,
   periodRange,
@@ -671,10 +672,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
     if (action === "disconnect") {
       const existing = await getConnection(db);
-      if (existing) {
-        await db.from("instagram_connection").delete().eq("id", existing.id);
-        await db.from("instagram_snapshots").delete().eq("username", existing.username);
-      }
+      // performDisconnect checa o erro de cada delete e relê a conexão:
+      // se algo falhar, lança e a tela mostra o erro (nada de fingir
+      // sucesso com a conexão ainda no banco).
+      await performDisconnect(db, existing, () => getConnection(db));
       return json(statusOf(null));
     }
 

@@ -13,6 +13,7 @@ import {
   parseSystemUserId,
   parseSystemUserIgAccounts,
   parseTotalValueInsights,
+  performDisconnect,
   periodRange,
   pickIgAccount,
   sortTopMedia,
@@ -287,5 +288,59 @@ describe("instagram period helpers", () => {
     const range = periodRange(new Date("2026-12-15T15:00:00Z"), 30);
     expect(range.until).toBe("2026-12-15");
     expect(range.since).toBe("2026-11-16");
+  });
+});
+
+describe("performDisconnect", () => {
+  const existing = { id: "conn-1", username: "conta.exemplo" };
+  const fakeDb = (errors: Record<string, string | null>, calls: string[]) => ({
+    from(table: string) {
+      return {
+        delete() {
+          return {
+            eq(column: string, value: unknown) {
+              calls.push(`${table}:${column}=${String(value)}`);
+              const message = errors[table];
+              return Promise.resolve({
+                error: message ? { message } : null,
+              });
+            },
+          };
+        },
+      };
+    },
+  });
+
+  it("apaga conexão e snapshots e confirma que sumiu", async () => {
+    const calls: string[] = [];
+    await performDisconnect(fakeDb({}, calls), existing, async () => null);
+    expect(calls).toEqual([
+      "instagram_connection:id=conn-1",
+      "instagram_snapshots:username=conta.exemplo",
+    ]);
+  });
+
+  it("lança erro visível quando o delete da conexão falha", async () => {
+    const calls: string[] = [];
+    await expect(
+      performDisconnect(
+        fakeDb({ instagram_connection: "permission denied" }, calls),
+        existing,
+        async () => existing
+      )
+    ).rejects.toThrow(/Não consegui apagar a conexão/);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("lança erro se a conexão continuar no banco após o delete", async () => {
+    await expect(
+      performDisconnect(fakeDb({}, []), existing, async () => existing)
+    ).rejects.toThrow(/continua no banco/);
+  });
+
+  it("sem conexão existente é no-op", async () => {
+    const calls: string[] = [];
+    await performDisconnect(fakeDb({}, calls), null, async () => null);
+    expect(calls).toEqual([]);
   });
 });
