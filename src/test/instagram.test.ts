@@ -10,6 +10,8 @@ import {
   parseFollowsAndUnfollows,
   parseMediaItem,
   parseProfile,
+  parseSystemUserId,
+  parseSystemUserIgAccounts,
   parseTotalValueInsights,
   periodRange,
   pickIgAccount,
@@ -220,6 +222,44 @@ describe("descoberta da conta IG ligada ao SUAT", () => {
     expect(parseDebugTokenIgIds(debugFixture).sort()).toEqual(["ig-2", "ig-9"]);
     expect(parseDebugTokenIgIds(null)).toEqual([]);
     expect(parseDebugTokenIgIds({ data: {} })).toEqual([]);
+  });
+
+  it("extrai o ID do usuário do sistema de /me", () => {
+    expect(parseSystemUserId({ id: "61598150484894", name: "Noxus Luizart" })).toBe(
+      "61598150484894"
+    );
+    expect(parseSystemUserId({ id: 123 })).toBe("123");
+    expect(parseSystemUserId(null)).toBeNull();
+    expect(parseSystemUserId({})).toBeNull();
+  });
+
+  it("extrai contas IG das edges do usuário do sistema", () => {
+    const assignedFixture = {
+      data: [
+        {
+          id: "17841400000000000",
+          username: "luizzz.art",
+          name: "Luiz Art",
+          profile_picture_url: "https://example.com/pic.jpg",
+          followers_count: 5669,
+          media_count: 181,
+        },
+        { id: "17841400000000000", username: "luizzz.art" },
+        { username: "sem.id" },
+      ],
+    };
+    const found = parseSystemUserIgAccounts(assignedFixture);
+    expect(found).toEqual([
+      {
+        igUserId: "17841400000000000",
+        username: "luizzz.art",
+        pageId: null,
+        pageName: null,
+      },
+    ]);
+    expect(parseSystemUserIgAccounts({ data: [] })).toEqual([]);
+    expect(parseSystemUserIgAccounts(null)).toEqual([]);
+    expect(parseSystemUserIgAccounts({})).toEqual([]);
   });
 
   it("mescla descobertas de vários caminhos sem duplicar", () => {

@@ -383,6 +383,42 @@ export function parseDebugTokenIgIds(raw: unknown): string[] {
   return [...ids];
 }
 
+/** ID do usuário do sistema a partir de GET /me?fields=id,name. */
+export function parseSystemUserId(raw: unknown): string | null {
+  const data = asRecord(raw);
+  if (!data) return null;
+  return asString(data.id) ?? (typeof data.id === "number" ? String(data.id) : null);
+}
+
+/**
+ * Contas IG das edges do usuário do sistema:
+ * GET /{su-id}/assigned_instagram_accounts, /me/assigned_instagram_accounts,
+ * /me/instagram_accounts, /{su-id}/instagram_accounts.
+ * São os caminhos que um SUAT com instagram_basic consegue ler —
+ * /debug_token exige app token (ou dono/dev do app) e /me/businesses
+ * exige business_management, fora da configuração do login unificado.
+ * Resposta: { data: [{ id, username, name, ... }] }.
+ */
+export function parseSystemUserIgAccounts(raw: unknown): DiscoveredIgAccount[] {
+  const list = asRecord(raw)?.data;
+  if (!Array.isArray(list)) return [];
+  const found = new Map<string, DiscoveredIgAccount>();
+  for (const item of list) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const igUserId =
+      asString(rec.id) ?? (typeof rec.id === "number" ? String(rec.id) : null);
+    if (!igUserId || found.has(igUserId)) continue;
+    found.set(igUserId, {
+      igUserId,
+      username: asString(rec.username),
+      pageId: null,
+      pageName: null,
+    });
+  }
+  return [...found.values()];
+}
+
 /** Junta descobertas de vários caminhos, deduplicando por igUserId. */
 export function mergeDiscoveredIgAccounts(
   groups: DiscoveredIgAccount[][]
