@@ -58,3 +58,9 @@ GRANT ALL ON TABLE luizart.instagram_snapshots TO service_role;
 -- A Edge Function valida o usuário do Noxus na tabela de equipe
 -- (login atual é por código de acesso, não Supabase Auth).
 GRANT SELECT ON TABLE luizart.team TO service_role;
+
+-- Crescimento (2026-12-24): backfill diário de alcance e delta de
+-- seguidores nos snapshots (views/total_interactions já existiam).
+ALTER TABLE luizart.instagram_snapshots
+    ADD COLUMN IF NOT EXISTS reach INTEGER NULL,
+    ADD COLUMN IF NOT EXISTS follower_delta INTEGER NULL;

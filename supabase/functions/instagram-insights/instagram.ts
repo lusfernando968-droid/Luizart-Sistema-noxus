@@ -82,6 +82,7 @@ export interface InstagramDashboard {
   };
   topMedia: InstagramTopMedia[];
   history: InstagramHistoryPoint[];
+  growth?: InstagramGrowth;
   unavailable: string[];
   fetchedAt: string;
   tokenExpiresAt: string | null;
@@ -524,4 +525,230 @@ export async function performDisconnect(
       "A conexão do Instagram continua no banco depois do delete. Tente de novo."
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// Crescimento / tendência.
+// Limites reais da API (testados em 2026-12-24 na conta conectada):
+// - Janela máxima de 30 dias por chamada (since/until); histórico de
+//   métricas disponível por até 2 anos, em blocos de 30 dias.
+// - reach aceita metric_type=time_series (série diária) em blocos de 30d.
+// - views e total_interactions NÃO aceitam time_series: série diária só
+//   com uma chamada total_value por dia (backfill guardado nos snapshots).
+// - follower_count (delta diário de seguidores) só últimos 30 dias,
+//   excluindo o dia atual. Seguidores absolutos antigos não existem na
+//   API: reconstruímos 30d a partir do total atual menos os deltas, e
+//   daí pra frente valem os snapshots diários do Noxus.
+// ---------------------------------------------------------------------------
+
+export interface InstagramDailyPoint {
+  date: string; // YYYY-MM-DD
+  followers: number | null;
+  followerDelta: number | null;
+  views: number | null;
+  reach: number | null;
+  interactions: number | null;
+}
+
+export interface InstagramMonthlyPoint {
+  label: string; // ex.: "dez/25"
+  since: string;
+  until: string;
+  views: number | null;
+  reach: number | null;
+  interactions: number | null;
+  netFollowers: number | null;
+}
+
+export interface InstagramTrend {
+  key: "views" | "reach" | "interactions" | "followers";
+  label: string;
+  current: number | null;
+  previous: number | null;
+  /** Variação % vs período anterior equivalente; null sem base. */
+  changePct: number | null;
+}
+
+export interface InstagramGrowth {
+  daily: InstagramDailyPoint[];
+  monthly: InstagramMonthlyPoint[];
+  trends: InstagramTrend[];
+  /** Saldo de seguidores 30d e taxa %/mês sobre a base inicial. */
+  followerNet30d: number | null;
+  followerGrowthPctMonth: number | null;
+  dailyFrom: string | null;
+  dailyTo: string | null;
+  note: string;
+}
+
+/** Série diária time_series: data[].values[] = { value, end_time }. */
+export function parseTimeSeriesInsights(
+  raw: unknown
+): Record<string, { date: string; value: number }[]> {
+  const result: Record<string, { date: string; value: number }[]> = {};
+  const data = asRecord(raw)?.data;
+  if (!Array.isArray(data)) return result;
+  for (const item of data) {
+    const row = asRecord(item);
+    const name = row ? asString(row.name) : null;
+    if (!row || !name || !Array.isArray(row.values)) continue;
+    const points: { date: string; value: number }[] = [];
+    for (const entry of row.values) {
+      const point = asRecord(entry);
+      const value = point ? asNumber(point.value) : null;
+      const endTime = point ? asString(point.end_time) : null;
+      if (value === null || !endTime) continue;
+      // end_time é o fim do dia medido (08:00Z do dia seguinte no fuso
+      // da conta): a data do ponto é o dia anterior ao end_time.
+      const end = new Date(endTime);
+      if (Number.isNaN(end.getTime())) continue;
+      const date = new Date(end.getTime() - 24 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 10);
+      points.push({ date, value });
+    }
+    result[name] = points.sort((a, b) => a.date.localeCompare(b.date));
+  }
+  return result;
+}
+
+export function emptyDailyPoint(date: string): InstagramDailyPoint {
+  return {
+    date,
+    followers: null,
+    followerDelta: null,
+    views: null,
+    reach: null,
+    interactions: null,
+  };
+}
+
+/** Mescla séries parciais (reach, views/dia, delta) numa linha por dia. */
+export function mergeDailySeries(
+  partials: Partial<InstagramDailyPoint>[][]
+): InstagramDailyPoint[] {
+  const byDate = new Map<string, InstagramDailyPoint>();
+  for (const group of partials) {
+    for (const partial of group) {
+      if (!partial.date) continue;
+      const point = byDate.get(partial.date) ?? emptyDailyPoint(partial.date);
+      for (const key of [
+        "followers",
+        "followerDelta",
+        "views",
+        "reach",
+        "interactions",
+      ] as const) {
+        if (partial[key] !== null && partial[key] !== undefined) {
+          point[key] = partial[key] as number;
+        }
+      }
+      byDate.set(partial.date, point);
+    }
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/**
+ * Reconstrói seguidores absolutos andando para trás a partir do total
+ * atual: followers[d] = total - soma dos deltas depois de d.
+ * Só preenche onde há delta conhecido; não inventa fora da janela.
+ */
+export function reconstructFollowers(
+  points: InstagramDailyPoint[],
+  currentFollowers: number | null
+): InstagramDailyPoint[] {
+  if (currentFollowers === null) return points;
+  const result = points.map((p) => ({ ...p }));
+  let running = currentFollowers;
+  for (let i = result.length - 1; i >= 0; i--) {
+    const point = result[i];
+    if (point.followers === null && point.followerDelta !== null) {
+      point.followers = running;
+    }
+    if (point.followerDelta !== null) {
+      running -= point.followerDelta;
+    } else if (point.followers !== null) {
+      running = point.followers;
+    }
+  }
+  return result;
+}
+
+/** Variação percentual; null quando não há base válida (nunca inventa). */
+export function percentChange(
+  current: number | null,
+  previous: number | null
+): number | null {
+  if (current === null || previous === null || previous === 0) return null;
+  return ((current - previous) / Math.abs(previous)) * 100;
+}
+
+export function buildTrends(
+  current: InstagramMetrics,
+  previous: Record<string, number | null>,
+  previousNetFollowers: number | null
+): InstagramTrend[] {
+  return [
+    {
+      key: "views",
+      label: "Views",
+      current: current.views,
+      previous: previous.views ?? null,
+      changePct: percentChange(current.views, previous.views ?? null),
+    },
+    {
+      key: "reach",
+      label: "Alcance",
+      current: current.reach,
+      previous: previous.reach ?? null,
+      changePct: percentChange(current.reach, previous.reach ?? null),
+    },
+    {
+      key: "interactions",
+      label: "Interações",
+      current: current.totalInteractions,
+      previous: previous.total_interactions ?? null,
+      changePct: percentChange(
+        current.totalInteractions,
+        previous.total_interactions ?? null
+      ),
+    },
+    {
+      key: "followers",
+      label: "Saldo de seguidores",
+      current: current.netFollowers,
+      previous: previousNetFollowers,
+      changePct: percentChange(current.netFollowers, previousNetFollowers),
+    },
+  ];
+}
+
+/** Taxa de crescimento de seguidores %/mês: saldo 30d sobre a base inicial. */
+export function followerGrowthPct(
+  currentFollowers: number | null,
+  net30d: number | null
+): number | null {
+  if (currentFollowers === null || net30d === null) return null;
+  const base = currentFollowers - net30d;
+  if (base <= 0) return null;
+  return (net30d / base) * 100;
+}
+
+const MONTH_LABELS = [
+  "jan", "fev", "mar", "abr", "mai", "jun",
+  "jul", "ago", "set", "out", "nov", "dez",
+];
+
+export function monthLabel(dateKey: string): string {
+  const [year, month] = dateKey.split("-").map(Number);
+  if (!year || !month) return dateKey;
+  return `${MONTH_LABELS[month - 1]}/${String(year).slice(2)}`;
+}
+
+/** Desloca uma data YYYY-MM-DD por N dias (UTC, sem fuso). */
+export function shiftDateKey(dateKey: string, days: number): string {
+  const date = new Date(`${dateKey}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
 }

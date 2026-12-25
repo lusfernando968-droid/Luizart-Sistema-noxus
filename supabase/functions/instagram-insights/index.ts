@@ -33,6 +33,14 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   buildMetrics,
+  buildTrends,
+  followerGrowthPct,
+  mergeDailySeries,
+  monthLabel,
+  parseFollowsAndUnfollows,
+  parseTimeSeriesInsights,
+  reconstructFollowers,
+  shiftDateKey,
   isPlausibleInstagramToken,
   labelViewsByFormat,
   parseBreakdown,
@@ -48,7 +56,11 @@ import {
   periodRange,
   saoPauloDateKey,
   sortTopMedia,
+  type InstagramDailyPoint,
   type InstagramDashboard,
+  type InstagramGrowth,
+  type InstagramMetrics,
+  type InstagramMonthlyPoint,
   type InstagramHistoryPoint,
   type InstagramProfile,
   type InstagramStatus,
@@ -430,10 +442,10 @@ async function loadHistory(db: DbClient): Promise<InstagramHistoryPoint[]> {
   const { data, error } = await db
     .from("instagram_snapshots")
     .select("snapshot_date, followers_count, views, total_interactions")
-    .order("snapshot_date", { ascending: true })
-    .limit(60);
+    .order("snapshot_date", { ascending: false })
+    .limit(400);
   if (error || !Array.isArray(data)) return [];
-  return data.map((row) => {
+  return [...data].reverse().map((row) => {
     const r = row as Record<string, unknown>;
     return {
       date: String(r.snapshot_date),
@@ -443,6 +455,246 @@ async function loadHistory(db: DbClient): Promise<InstagramHistoryPoint[]> {
         typeof r.total_interactions === "number" ? r.total_interactions : null,
     };
   });
+}
+
+const DAILY_SERIES_DAYS = 90;
+const MONTHLY_CHUNKS = 12; // 12 blocos de 30d ≈ 12 meses
+
+async function inBatches<T>(
+  items: T[],
+  size: number,
+  fn: (item: T) => Promise<void>
+): Promise<void> {
+  for (let i = 0; i < items.length; i += size) {
+    await Promise.all(items.slice(i, i + size).map(fn));
+  }
+}
+
+/**
+ * Crescimento: série diária (90d), mensal (12 blocos de 30d) e tendência
+ * 30d vs 30d anteriores. Limites da API testados em 2026-12-24:
+ * janela máx. 30d/chamada, histórico até 2 anos; reach tem time_series,
+ * views/interações diárias só via total_value por dia (backfill nos
+ * snapshots, só busca o que falta + últimos 2 dias), follower_count
+ * (delta) só últimos 30 dias.
+ */
+async function fetchGrowth(
+  db: DbClient,
+  token: string,
+  igId: string,
+  profile: InstagramProfile,
+  metrics: InstagramMetrics,
+  now: Date
+): Promise<InstagramGrowth> {
+  const today = saoPauloDateKey(now);
+  const notes: string[] = [];
+
+  // Snapshots existentes (backfill anterior + seguidores absolutos).
+  const { data: snapData } = await db
+    .from("instagram_snapshots")
+    .select(
+      "snapshot_date, followers_count, views, total_interactions, reach, follower_delta"
+    )
+    .order("snapshot_date", { ascending: false })
+    .limit(400);
+  const snapshotPoints: Partial<InstagramDailyPoint>[] = (
+    Array.isArray(snapData) ? snapData : []
+  ).map((row) => {
+    const r = row as Record<string, unknown>;
+    const num = (v: unknown) => (typeof v === "number" ? v : null);
+    return {
+      date: String(r.snapshot_date),
+      followers: num(r.followers_count),
+      followerDelta: num(r.follower_delta),
+      views: num(r.views),
+      reach: num(r.reach),
+      interactions: num(r.total_interactions),
+    };
+  });
+  const knownViews = new Map(
+    snapshotPoints
+      .filter((p) => p.views !== null && p.date)
+      .map((p) => [p.date as string, p])
+  );
+
+  // Alcance diário: time_series em blocos de 30d.
+  const reachPoints: Partial<InstagramDailyPoint>[] = [];
+  for (let chunk = 0; chunk < DAILY_SERIES_DAYS / 30; chunk++) {
+    const until = shiftDateKey(today, -chunk * 30);
+    const since = shiftDateKey(until, -30);
+    try {
+      const raw = await graphGet(`/${igId}/insights`, token, {
+        metric: "reach",
+        period: "day",
+        metric_type: "time_series",
+        since,
+        until,
+      });
+      for (const point of parseTimeSeriesInsights(raw).reach ?? []) {
+        reachPoints.push({ date: point.date, reach: point.value });
+      }
+    } catch {
+      notes.push("alcance diário indisponível em parte do período");
+      break;
+    }
+  }
+
+  // Delta de seguidores: só últimos 30 dias (limite da API).
+  const deltaPoints: Partial<InstagramDailyPoint>[] = [];
+  try {
+    const raw = await graphGet(`/${igId}/insights`, token, {
+      metric: "follower_count",
+      period: "day",
+      since: shiftDateKey(today, -30),
+      until: today,
+    });
+    for (const point of parseTimeSeriesInsights(raw).follower_count ?? []) {
+      deltaPoints.push({ date: point.date, followerDelta: point.value });
+    }
+  } catch {
+    notes.push("delta diário de seguidores indisponível");
+  }
+
+  // Views/interações por dia: total_value de 1 dia, só o que falta no
+  // backfill (e os últimos 2 dias, que ainda assentam).
+  const dailyDates = Array.from({ length: DAILY_SERIES_DAYS }, (_, i) =>
+    shiftDateKey(today, -(DAILY_SERIES_DAYS - 1 - i))
+  );
+  const toFetch = dailyDates.filter(
+    (date) => !knownViews.has(date) || date >= shiftDateKey(today, -2)
+  );
+  const fetchedDaily: Partial<InstagramDailyPoint>[] = [];
+  await inBatches(toFetch, 12, async (date) => {
+    try {
+      const raw = await graphGet(`/${igId}/insights`, token, {
+        metric: "views,total_interactions",
+        period: "day",
+        metric_type: "total_value",
+        since: date,
+        until: shiftDateKey(date, 1),
+      });
+      const totals = parseTotalValueInsights(raw);
+      fetchedDaily.push({
+        date,
+        views: totals.views ?? null,
+        interactions: totals.total_interactions ?? null,
+      });
+    } catch {
+      // dia sem dado: fica null, sem inventar zero
+    }
+  });
+
+  const daily = reconstructFollowers(
+    mergeDailySeries([
+      snapshotPoints.filter(
+        (p) => p.date && p.date >= dailyDates[0] && p.date <= today
+      ),
+      reachPoints,
+      deltaPoints,
+      fetchedDaily,
+      [{ date: today, followers: profile.followersCount }],
+    ]),
+    profile.followersCount
+  );
+
+  // Backfill dos snapshots (não toca no dia de hoje: o snapshot do
+  // dashboard guarda o JSON completo e é gravado depois).
+  try {
+    const rows = daily
+      .filter((p) => p.date < today)
+      .map((p) => ({
+        snapshot_date: p.date,
+        username: profile.username,
+        followers_count: p.followers,
+        views: p.views,
+        total_interactions: p.interactions,
+        reach: p.reach,
+        follower_delta: p.followerDelta,
+        metrics: {},
+        updated_at: now.toISOString(),
+      }));
+    for (let i = 0; i < rows.length; i += 50) {
+      await db
+        .from("instagram_snapshots")
+        .upsert(rows.slice(i, i + 50), { onConflict: "snapshot_date" });
+    }
+  } catch {
+    notes.push("backfill do histórico falhou (gráfico segue da API)");
+  }
+
+  // Mensal: 12 blocos de 30d + tendência (bloco anterior ao atual).
+  const monthly: InstagramMonthlyPoint[] = [];
+  let previousTotals: Record<string, number | null> = {};
+  let previousNet: number | null = null;
+  const chunkIndexes = Array.from({ length: MONTHLY_CHUNKS }, (_, i) => i);
+  const chunkResults = new Map<number, InstagramMonthlyPoint>();
+  await inBatches(chunkIndexes, 6, async (chunk) => {
+    const until = shiftDateKey(today, -chunk * 30 + 1);
+    const since = shiftDateKey(until, -30);
+    let totals: Record<string, number | null> = {};
+    let net: number | null = null;
+    try {
+      const raw = await graphGet(`/${igId}/insights`, token, {
+        metric: "views,reach,total_interactions",
+        period: "day",
+        metric_type: "total_value",
+        since,
+        until,
+      });
+      totals = parseTotalValueInsights(raw);
+    } catch {
+      // bloco sem dado fica null
+    }
+    try {
+      const raw = await graphGet(`/${igId}/insights`, token, {
+        metric: "follows_and_unfollows",
+        period: "day",
+        metric_type: "total_value",
+        breakdown: "follow_type",
+        since,
+        until,
+      });
+      net = parseFollowsAndUnfollows(raw).netFollowers;
+    } catch {
+      // saldo indisponível neste bloco
+    }
+    if (chunk === 1) {
+      previousTotals = totals;
+      previousNet = net;
+    }
+    chunkResults.set(chunk, {
+      label: monthLabel(shiftDateKey(until, -1)),
+      since,
+      until: shiftDateKey(until, -1),
+      views: totals.views ?? null,
+      reach: totals.reach ?? null,
+      interactions: totals.total_interactions ?? null,
+      netFollowers: net,
+    });
+  });
+  for (let chunk = MONTHLY_CHUNKS - 1; chunk >= 0; chunk--) {
+    const point = chunkResults.get(chunk);
+    if (point) monthly.push(point);
+  }
+
+  const followerNet30d = metrics.netFollowers;
+  return {
+    daily,
+    monthly,
+    trends: buildTrends(metrics, previousTotals, previousNet),
+    followerNet30d,
+    followerGrowthPctMonth: followerGrowthPct(
+      profile.followersCount,
+      followerNet30d
+    ),
+    dailyFrom: daily[0]?.date ?? null,
+    dailyTo: daily[daily.length - 1]?.date ?? null,
+    note:
+      "Histórico diário de 90 dias da API (janela máx. 30d por chamada); " +
+      "seguidores reconstruídos do delta diário (só 30d na API) + snapshots do Noxus; " +
+      "mensal em blocos de 30 dias." +
+      (notes.length ? ` Avisos: ${[...new Set(notes)].join("; ")}.` : ""),
+  };
 }
 
 async function buildDashboard(
@@ -545,6 +797,13 @@ async function buildDashboard(
     fromCache: false,
   };
 
+  try {
+    dashboard.growth = await fetchGrowth(db, token, igId, profile, metrics, now);
+  } catch {
+    unavailable.push("growth");
+    dashboard.unavailable = [...new Set(unavailable)];
+  }
+
   // Snapshot do dia (cache + histórico). Falha aqui não quebra a tela.
   try {
     await db.from("instagram_snapshots").upsert(
@@ -581,7 +840,7 @@ async function cachedDashboard(
   if (error || !data) return null;
   const row = data as { metrics?: unknown };
   const cached = row.metrics as InstagramDashboard | undefined;
-  if (!cached || cached.connected !== true) return null;
+  if (!cached || cached.connected !== true || !cached.growth) return null;
   return { ...cached, history: await loadHistory(db), fromCache: true };
 }
 

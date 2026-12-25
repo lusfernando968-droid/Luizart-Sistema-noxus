@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   buildMetrics,
+  buildTrends,
+  followerGrowthPct,
+  mergeDailySeries,
+  monthLabel,
+  parseTimeSeriesInsights,
+  percentChange,
+  reconstructFollowers,
+  shiftDateKey,
   isPlausibleInstagramToken,
   labelViewsByFormat,
   mergeDiscoveredIgAccounts,
@@ -342,5 +350,79 @@ describe("performDisconnect", () => {
     const calls: string[] = [];
     await performDisconnect(fakeDb({}, calls), null, async () => null);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("crescimento / tendência", () => {
+  it("parseia time_series datando pelo dia medido (end_time - 1d)", () => {
+    const raw = {
+      data: [
+        {
+          name: "reach",
+          values: [
+            { value: 733, end_time: "2026-11-25T08:00:00+0000" },
+            { value: 125, end_time: "2026-11-26T08:00:00+0000" },
+          ],
+        },
+      ],
+    };
+    expect(parseTimeSeriesInsights(raw).reach).toEqual([
+      { date: "2026-11-24", value: 733 },
+      { date: "2026-11-25", value: 125 },
+    ]);
+  });
+
+  it("mescla séries parciais por dia sem apagar nulls", () => {
+    const merged = mergeDailySeries([
+      [{ date: "2026-12-01", reach: 100 }],
+      [{ date: "2026-12-01", views: 500, reach: null }],
+      [{ date: "2026-12-02", views: 600 }],
+    ]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]).toMatchObject({ date: "2026-12-01", reach: 100, views: 500 });
+    expect(merged[1].reach).toBeNull();
+  });
+
+  it("reconstrói seguidores a partir do total atual e dos deltas", () => {
+    const points = mergeDailySeries([
+      [
+        { date: "2026-12-01", followerDelta: 10 },
+        { date: "2026-12-02", followerDelta: -3 },
+        { date: "2026-12-03", followerDelta: 5 },
+      ],
+    ]);
+    const rebuilt = reconstructFollowers(points, 1000);
+    expect(rebuilt.map((p) => p.followers)).toEqual([998, 995, 1000]);
+  });
+
+  it("percentChange e taxa de seguidores sem inventar base", () => {
+    expect(percentChange(150, 100)).toBe(50);
+    expect(percentChange(50, 100)).toBe(-50);
+    expect(percentChange(10, 0)).toBeNull();
+    expect(percentChange(null, 100)).toBeNull();
+    expect(followerGrowthPct(1100, 100)).toBeCloseTo(10);
+    expect(followerGrowthPct(1000, null)).toBeNull();
+  });
+
+  it("buildTrends compara 30d vs 30d anteriores", () => {
+    const { metrics } = buildMetrics(
+      { views: 12000, reach: 4000, total_interactions: 600 },
+      followsFixture
+    );
+    const trends = buildTrends(
+      metrics,
+      { views: 10000, reach: 5000, total_interactions: 600 },
+      10
+    );
+    expect(trends.find((t) => t.key === "views")?.changePct).toBe(20);
+    expect(trends.find((t) => t.key === "reach")?.changePct).toBe(-20);
+    expect(trends.find((t) => t.key === "interactions")?.changePct).toBe(0);
+    expect(trends.find((t) => t.key === "followers")?.current).toBe(30);
+  });
+
+  it("monthLabel e shiftDateKey", () => {
+    expect(monthLabel("2026-12-24")).toBe("dez/26");
+    expect(shiftDateKey("2026-01-01", -1)).toBe("2025-12-31");
+    expect(shiftDateKey("2026-12-24", 30)).toBe("2027-01-23");
   });
 });

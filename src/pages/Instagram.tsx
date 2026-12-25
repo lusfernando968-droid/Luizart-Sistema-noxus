@@ -37,9 +37,12 @@ import {
   fetchInstagramStatus,
   formatCount,
   formatDateBR,
+  formatPct,
   type BreakdownRow,
   type InstagramDashboard,
+  type InstagramGrowth,
   type InstagramStatus,
+  type InstagramTrend,
 } from "@/lib/instagram";
 
 type ViewState =
@@ -102,6 +105,219 @@ function BreakdownList({ title, rows }: { title: string; rows: BreakdownRow[] })
         )}
       </CardContent>
     </Card>
+  );
+}
+
+type GrowthRange = "7" | "30" | "90" | "12m";
+
+function TrendCard({ trend, extra }: { trend: InstagramTrend; extra?: string }) {
+  const pct = trend.changePct;
+  const up = pct !== null && pct > 0;
+  const down = pct !== null && pct < 0;
+  return (
+    <div className="stat-card">
+      <p className="text-xs sm:text-sm text-muted-foreground truncate">
+        {trend.label} · 30d vs 30d anteriores
+      </p>
+      <div className="flex items-baseline gap-2 flex-wrap">
+        <p className="text-lg sm:text-xl font-bold text-foreground">
+          {formatCount(trend.current)}
+        </p>
+        <span
+          className={
+            up
+              ? "text-sm font-medium text-emerald-600 dark:text-emerald-400"
+              : down
+                ? "text-sm font-medium text-destructive"
+                : "text-sm text-muted-foreground"
+          }
+        >
+          {pct === null ? "sem base anterior" : `${up ? "↑" : down ? "↓" : "→"} ${formatPct(pct)}`}
+        </span>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        anterior: {formatCount(trend.previous)}
+        {extra ? ` · ${extra}` : ""}
+      </p>
+    </div>
+  );
+}
+
+function SeriesChart({
+  title,
+  data,
+  dataKey,
+  label,
+  bar = false,
+}: {
+  title: string;
+  data: Record<string, unknown>[];
+  dataKey: string;
+  label: string;
+  bar?: boolean;
+}) {
+  const hasData = data.some(
+    (point) => typeof point[dataKey] === "number"
+  );
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base">{title}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        {!hasData ? (
+          <p className="text-sm text-muted-foreground py-8 text-center">
+            Indisponível neste período
+          </p>
+        ) : (
+          <ResponsiveContainer width="100%" height={220}>
+            {bar ? (
+              <BarChart data={data}>
+                <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
+                <XAxis dataKey="label" tick={{ fontSize: 11 }} interval="preserveStartEnd" />
+                <YAxis tick={{ fontSize: 11 }} width={52} tickFormatter={(v: number) => formatCount(v)} />
+                <Tooltip formatter={(value: number) => [formatCount(value), label]} />
+                <Bar dataKey={dataKey} fill="hsl(var(--primary))" radius={[6, 6, 0, 0]} />
+              </BarChart>
+            ) : (
+              <AreaChart data={data}>
+                <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
+                <XAxis dataKey="label" tick={{ fontSize: 11 }} interval="preserveStartEnd" />
+                <YAxis
+                  tick={{ fontSize: 11 }}
+                  width={52}
+                  domain={["auto", "auto"]}
+                  tickFormatter={(v: number) => formatCount(v)}
+                />
+                <Tooltip formatter={(value: number) => [formatCount(value), label]} />
+                <Area
+                  type="monotone"
+                  dataKey={dataKey}
+                  stroke="hsl(var(--primary))"
+                  fill="hsl(var(--primary) / 0.15)"
+                  connectNulls
+                />
+              </AreaChart>
+            )}
+          </ResponsiveContainer>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function GrowthSection({ growth }: { growth: InstagramGrowth }) {
+  const [range, setRange] = useState<GrowthRange>("30");
+  const daily = range === "12m" ? [] : growth.daily.slice(-Number(range));
+  const dailyData = daily.map((point) => ({
+    ...point,
+    label: formatDateBR(point.date).slice(0, 5),
+  }));
+  const monthlyData = growth.monthly.map((point) => ({ ...point }));
+  const chartData = (range === "12m" ? monthlyData : dailyData) as Record<
+    string,
+    unknown
+  >[];
+  const followersTrend = growth.trends.find((t) => t.key === "followers");
+
+  return (
+    <section className="space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-foreground">Crescimento</h2>
+          <p className="text-xs text-muted-foreground">
+            {growth.dailyFrom
+              ? `Série diária desde ${formatDateBR(growth.dailyFrom)} · `
+              : ""}
+            {growth.note}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ["7", "7 dias"],
+              ["30", "30 dias"],
+              ["90", "90 dias"],
+              ["12m", "12 meses"],
+            ] as [GrowthRange, string][]
+          ).map(([value, label]) => (
+            <Button
+              key={value}
+              size="sm"
+              variant={range === value ? "default" : "outline"}
+              onClick={() => setRange(value)}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-4">
+        {growth.trends.map((trend) => (
+          <TrendCard
+            key={trend.key}
+            trend={trend}
+            extra={
+              trend.key === "followers" &&
+              growth.followerGrowthPctMonth !== null
+                ? `taxa ${formatPct(growth.followerGrowthPctMonth)}/mês`
+                : undefined
+            }
+          />
+        ))}
+      </div>
+      {followersTrend && growth.followerGrowthPctMonth === null && (
+        <p className="text-xs text-muted-foreground">
+          Taxa de crescimento de seguidores indisponível sem saldo do período.
+        </p>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        {range !== "12m" && (
+          <SeriesChart
+            title="Seguidores"
+            data={chartData}
+            dataKey="followers"
+            label="Seguidores"
+          />
+        )}
+        <SeriesChart
+          title={range === "12m" ? "Views por mês (blocos de 30d)" : "Views por dia"}
+          data={chartData}
+          dataKey="views"
+          label="Views"
+          bar={range === "12m"}
+        />
+        <SeriesChart
+          title={range === "12m" ? "Alcance por mês (blocos de 30d)" : "Alcance por dia"}
+          data={chartData}
+          dataKey="reach"
+          label="Alcance"
+          bar={range === "12m"}
+        />
+        <SeriesChart
+          title={
+            range === "12m"
+              ? "Interações por mês (blocos de 30d)"
+              : "Interações por dia"
+          }
+          data={chartData}
+          dataKey="interactions"
+          label="Interações"
+          bar={range === "12m"}
+        />
+        {range === "12m" && (
+          <SeriesChart
+            title="Saldo de seguidores por mês (blocos de 30d)"
+            data={chartData}
+            dataKey="netFollowers"
+            label="Saldo"
+            bar
+          />
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -357,53 +573,9 @@ export default function Instagram() {
               : ""}
           </p>
 
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base">Evolução (snapshots diários)</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {dashboard.history.length < 2 ? (
-                  <p className="text-sm text-muted-foreground py-8 text-center">
-                    O gráfico aparece conforme os dias forem sendo registrados.
-                  </p>
-                ) : (
-                  <ResponsiveContainer width="100%" height={240}>
-                    <AreaChart data={dashboard.history}>
-                      <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
-                      <XAxis
-                        dataKey="date"
-                        tickFormatter={(value: string) => formatDateBR(value).slice(0, 5)}
-                        tick={{ fontSize: 12 }}
-                      />
-                      <YAxis tick={{ fontSize: 12 }} width={48} />
-                      <Tooltip
-                        labelFormatter={(value: string) => formatDateBR(value)}
-                        formatter={(value: number, name: string) => [
-                          formatCount(value),
-                          name === "followers" ? "Seguidores" : "Views",
-                        ]}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="followers"
-                        stroke="hsl(var(--primary))"
-                        fill="hsl(var(--primary) / 0.15)"
-                        connectNulls
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="views"
-                        stroke="hsl(var(--muted-foreground))"
-                        fill="hsl(var(--muted-foreground) / 0.1)"
-                        connectNulls
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                )}
-              </CardContent>
-            </Card>
+          {dashboard.growth && <GrowthSection growth={dashboard.growth} />}
 
+          <div className="grid gap-4 lg:grid-cols-2">
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="text-base">Views por formato</CardTitle>
