@@ -1,21 +1,23 @@
 import { NavLink, Outlet } from "react-router-dom";
-import { Instagram as InstagramIcon, Megaphone } from "lucide-react";
+import { Instagram as InstagramIcon, Megaphone, Youtube } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-// Setor Marketing: agrupa Instagram (métricas/dashboard) e Ads
-// (Meta Ads). Só proprietário — o assistente não vê o item no menu e
-// a Edge Function bloqueia a role ASSISTANT.
+// Setor Marketing: agrupa Instagram (métricas/dashboard), Ads
+// (Meta Ads) e YouTube (canal + analytics). Só proprietário — o
+// assistente não vê o item no menu e as Edge Functions bloqueiam a
+// role ASSISTANT.
 export default function Marketing() {
   const tabs = [
     { to: "/marketing/instagram", label: "Instagram", icon: InstagramIcon },
     { to: "/marketing/ads", label: "Ads", icon: Megaphone },
+    { to: "/marketing/youtube", label: "YouTube", icon: Youtube },
   ];
   return (
     <div className="space-y-6">
       <div className="page-header">
         <h1 className="page-title">Marketing</h1>
         <p className="page-subtitle">
-          Instagram e anúncios da @luizzz.art num lugar só
+          Instagram, anúncios e YouTube da @luizzz.art num lugar só
         </p>
       </div>
       <nav className="flex gap-1.5 border-b border-border pb-3">
