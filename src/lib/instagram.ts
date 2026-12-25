@@ -10,8 +10,12 @@ import type {
 
 export type {
   BreakdownRow,
+  InstagramDailyPoint,
   InstagramDashboard,
+  InstagramGrowth,
   InstagramHistoryPoint,
+  InstagramMonthlyPoint,
+  InstagramTrend,
   InstagramMetrics,
   InstagramProfile,
   InstagramStatus,
@@ -95,4 +99,10 @@ export function formatDateBR(iso: string | null | undefined): string {
   const date = new Date(iso.length === 10 ? `${iso}T12:00:00` : iso);
   if (Number.isNaN(date.getTime())) return "—";
   return date.toLocaleDateString("pt-BR");
+}
+
+export function formatPct(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${value.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`;
 }
