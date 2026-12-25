@@ -3,7 +3,7 @@
 // importa só os tipos via src/lib/youtube.ts. Nenhum segredo passa aqui:
 // client_secret, chave de API e tokens vivem só no banco (service_role).
 
-export type YoutubePeriod = "7d" | "30d" | "90d" | "12m";
+export type YoutubePeriod = "7d" | "30d" | "90d" | "12m" | "total";
 
 export interface YoutubeStatus {
   /** Credenciais (ID/segredo/chave) já salvas no servidor. */
@@ -28,6 +28,8 @@ export interface YoutubeChannel {
   totalViews: number | null;
   videoCount: number | null;
   uploadsPlaylistId: string | null;
+  /** Data de criação do canal (snippet.publishedAt), YYYY-MM-DD. */
+  publishedAt: string | null;
 }
 
 export interface YoutubeVideo {
@@ -106,6 +108,8 @@ export interface YoutubeDashboard {
   channel: YoutubeChannel;
   period: YoutubePeriod;
   periodDays: number;
+  /** Início da janela consultada (no Total: criação do canal). */
+  since: string;
   /** Série do período (diária; mensal quando 12m). */
   series: YoutubeDayPoint[];
   totals: YoutubeTotals;
@@ -130,7 +134,7 @@ export const YOUTUBE_SCOPES = [
   "https://www.googleapis.com/auth/yt-analytics.readonly",
 ].join(" ");
 
-export const PERIOD_DAYS: Record<YoutubePeriod, number> = {
+export const PERIOD_DAYS: Record<Exclude<YoutubePeriod, "total">, number> = {
   "7d": 7,
   "30d": 30,
   "90d": 90,
@@ -138,7 +142,9 @@ export const PERIOD_DAYS: Record<YoutubePeriod, number> = {
 };
 
 export function youtubePeriodOf(value: unknown): YoutubePeriod {
-  return value === "7d" || value === "90d" || value === "12m" ? value : "30d";
+  return value === "7d" || value === "90d" || value === "12m" || value === "total"
+    ? value
+    : "30d";
 }
 
 /** URL de consentimento do Google (offline + consent p/ vir refresh token). */
@@ -207,6 +213,7 @@ export function parseChannel(raw: unknown): YoutubeChannel | null {
     totalViews: parseCount(statistics?.viewCount),
     videoCount: parseCount(statistics?.videoCount),
     uploadsPlaylistId: asString(related?.uploads),
+    publishedAt: asString(snippet?.publishedAt)?.slice(0, 10) ?? null,
   };
 }
 
@@ -328,6 +335,39 @@ export function parseAnalyticsSeries(
     series.push({ date, ...point, subscribersNet: net, subscribersCumulative: cumulative });
   }
   return series;
+}
+
+/**
+ * Linhas do Analytics como série esparsa (só dias com dado), para o
+ * período Total: preencher dia a dia desde a criação do canal geraria
+ * milhares de pontos zerados. Saldo acumulado segue a ordem das linhas.
+ */
+export function parseAnalyticsRows(raw: unknown): YoutubeDayPoint[] {
+  const rows = asRecord(raw)?.rows;
+  if (!Array.isArray(rows)) return [];
+  const points: YoutubeDayPoint[] = [];
+  let cumulative = 0;
+  const sorted = rows
+    .filter((row): row is unknown[] => Array.isArray(row) && typeof row[0] === "string")
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  for (const row of sorted) {
+    const gained = parseCount(row[6]) ?? 0;
+    const lost = parseCount(row[7]) ?? 0;
+    cumulative += gained - lost;
+    points.push({
+      date: row[0] as string,
+      views: parseCount(row[1]) ?? 0,
+      minutesWatched: parseCount(row[2]) ?? 0,
+      likes: parseCount(row[3]) ?? 0,
+      comments: parseCount(row[4]) ?? 0,
+      shares: parseCount(row[5]) ?? 0,
+      subscribersGained: gained,
+      subscribersLost: lost,
+      subscribersNet: gained - lost,
+      subscribersCumulative: cumulative,
+    });
+  }
+  return points;
 }
 
 /** Agrupa a série diária em meses (YYYY-MM) para o período de 12 meses. */

@@ -3,8 +3,10 @@ import {
   buildBaseOverview,
   buildCareerProjection,
   countInactive,
+  earliestRecordDate,
   overviewPeriodOf,
   periodRange,
+  totalRange,
   type AppointmentRow,
   type ClientRow,
   type FinancialRow,
@@ -35,6 +37,7 @@ describe("overviewPeriodOf / periodRange", () => {
   it("aceita períodos válidos e cai para 30d", () => {
     expect(overviewPeriodOf("7d")).toBe("7d");
     expect(overviewPeriodOf("12m")).toBe("12m");
+    expect(overviewPeriodOf("total")).toBe("total");
     expect(overviewPeriodOf("x")).toBe("30d");
   });
   it("monta período e anterior de mesma duração", () => {
@@ -111,5 +114,29 @@ describe("buildCareerProjection", () => {
     );
     expect(projection.measuredSessions).toBe(0);
     expect(projection.estimateLow).toBeNull();
+  });
+});
+
+describe("período total", () => {
+  it("conta desde o registro mais antigo, sem anterior comparável", () => {
+    const earliest = earliestRecordDate(clients, appointments, financial);
+    expect(earliest).toBe("2026-09-01");
+    const range = totalRange("2026-12-25", earliest);
+    expect(range.since).toBe("2026-09-01");
+    expect(range.until).toBe("2026-12-25");
+    expect(range.isTotal).toBe(true);
+    const base = buildBaseOverview(clients, appointments, financial, range, "2026-12-25");
+    expect(base.newClients).toBe(4);
+    expect(base.completedSessions).toBe(3);
+    expect(base.revenue).toBe(900);
+    expect(base.financialSince).toBe("2026-11-20");
+    // gráfico cobre os meses do histórico inteiro
+    expect(base.monthly.map((m) => m.label)).toEqual(["set/26", "out/26", "nov/26", "dez/26"]);
+  });
+  it("sem registro nenhum, total é só hoje (não inventa passado)", () => {
+    expect(earliestRecordDate([], [], [])).toBeNull();
+    const range = totalRange("2026-12-25", null);
+    expect(range.since).toBe("2026-12-25");
+    expect(range.days).toBe(1);
   });
 });

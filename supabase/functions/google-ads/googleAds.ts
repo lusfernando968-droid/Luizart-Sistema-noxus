@@ -10,7 +10,7 @@
 // Explorer libera contas de produção). O campo continua aceito como
 // legado opcional e só é enviado se preenchido.
 
-export type GoogleAdsPeriod = "7d" | "30d" | "90d" | "12m";
+export type GoogleAdsPeriod = "7d" | "30d" | "90d" | "12m" | "total";
 
 export interface GoogleAdsStatus {
   /** Cliente OAuth do projeto já existe (reaproveita o do YouTube). */
@@ -62,6 +62,8 @@ export interface GoogleAdsDashboard {
   };
   period: GoogleAdsPeriod;
   periodDays: number;
+  /** Início da janela consultada (no Total: o mais antigo da API). */
+  since: string;
   totals: GoogleAdsMetrics;
   /** Totais do período anterior de mesmo tamanho (tendência). */
   previousTotals: GoogleAdsMetrics;
@@ -84,7 +86,7 @@ export const GOOGLE_ADS_SCOPE = "https://www.googleapis.com/auth/adwords";
 
 export const GOOGLE_ADS_API_VERSION = "v26";
 
-export const PERIOD_DAYS: Record<GoogleAdsPeriod, number> = {
+export const PERIOD_DAYS: Record<Exclude<GoogleAdsPeriod, "total">, number> = {
   "7d": 7,
   "30d": 30,
   "90d": 90,
@@ -92,8 +94,13 @@ export const PERIOD_DAYS: Record<GoogleAdsPeriod, number> = {
 };
 
 export function googleAdsPeriodOf(value: unknown): GoogleAdsPeriod {
-  return value === "7d" || value === "90d" || value === "12m" ? value : "30d";
+  return value === "7d" || value === "90d" || value === "12m" || value === "total"
+    ? value
+    : "30d";
 }
+
+/** Total: desde antes de qualquer conta (Google Ads existe desde 2000). */
+export const GOOGLE_ADS_TOTAL_SINCE = "2000-01-01";
 
 /** URL de consentimento do Google (offline + consent p/ vir refresh token). */
 export function buildGoogleAdsAuthUrl(clientId: string, state: string): string {
@@ -162,8 +169,17 @@ export function periodWindows(
   period: GoogleAdsPeriod,
   now: Date
 ): { start: string; end: string; prevStart: string; prevEnd: string } {
-  const days = PERIOD_DAYS[period];
   const end = saoPauloDateKey(now);
+  if (period === "total") {
+    // Sem período anterior comparável: janela anterior vazia.
+    return {
+      start: GOOGLE_ADS_TOTAL_SINCE,
+      end,
+      prevStart: shiftDateKey(GOOGLE_ADS_TOTAL_SINCE, -1),
+      prevEnd: shiftDateKey(GOOGLE_ADS_TOTAL_SINCE, -1),
+    };
+  }
+  const days = PERIOD_DAYS[period];
   const start = shiftDateKey(end, -(days - 1));
   const prevEnd = shiftDateKey(start, -1);
   const prevStart = shiftDateKey(prevEnd, -(days - 1));
@@ -399,4 +415,20 @@ export function googleAdsErrorHint(summary: string): string | null {
     return "Confira o ID da conta (10 números) e, se ela fica dentro de uma conta administradora (MCC), preencha também o ID da administradora.";
   }
   return null;
+}
+
+/** Série mensal (Total): soma por mês, sem preencher décadas de dias. */
+export function parseMonthlySeries(raw: unknown): GoogleAdsDayPoint[] {
+  const byMonth = new Map<string, GoogleAdsMetrics[]>();
+  for (const row of flattenSearchStream(raw)) {
+    const date = asString(asRecord(row.segments)?.date);
+    if (!date) continue;
+    const month = date.slice(0, 7);
+    const list = byMonth.get(month) ?? [];
+    list.push(metricsOf(row));
+    byMonth.set(month, list);
+  }
+  return [...byMonth.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([month, list]) => ({ date: `${month}-01`, ...sumMetrics(list) }));
 }

@@ -6,6 +6,7 @@ import {
   googleErrorSummary,
   normalizeCredential,
   validateCredentialShapes,
+  parseAnalyticsRows,
   parseAnalyticsSeries,
   parseChannel,
   parseCount,
@@ -75,6 +76,7 @@ describe("parseChannel", () => {
       totalViews: 567890,
       videoCount: 42,
       uploadsPlaylistId: "UUexemplo123",
+      publishedAt: null,
     });
   });
 
@@ -293,5 +295,22 @@ describe("expansão analíticos", () => {
     expect(parseVideoAnalytics({ rows: [["abc", 10, 90, 1]] }).get("abc")?.views).toBe(10);
     expect(parseDurationSeconds("PT12M34S")).toBe(754);
     expect(parseDurationSeconds("lixo")).toBeNull();
+  });
+});
+
+describe("período total do YouTube", () => {
+  it("aceita total e série esparsa soma só dias com dado", () => {
+    expect(youtubePeriodOf("total")).toBe("total");
+    const rows = {
+      rows: [
+        ["2024-03-10", 100, 500, 5, 1, 0, 3, 1],
+        ["2023-01-05", 50, 200, 2, 0, 1, 2, 0],
+      ],
+    };
+    const series = parseAnalyticsRows(rows);
+    expect(series.map((p) => p.date)).toEqual(["2023-01-05", "2024-03-10"]);
+    expect(seriesTotals(series).views).toBe(150);
+    expect(series[1].subscribersCumulative).toBe(4);
+    expect(aggregateMonthly(series).map((p) => p.date)).toEqual(["2023-01", "2024-03"]);
   });
 });

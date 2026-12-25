@@ -44,6 +44,7 @@ import {
   normalizeCustomerId,
   parseAccount,
   parseDailySeries,
+  parseMonthlySeries,
   parseEntities,
   periodWindows,
   sumMetrics,
@@ -356,7 +357,7 @@ async function buildDashboard(
   );
 
   let previousTotals = sumMetrics([]);
-  try {
+  if (period !== "total") try {
     const previous = parseEntities(
       await gaql(
         connection,
@@ -372,13 +373,18 @@ async function buildDashboard(
     );
   }
 
-  let series = parseDailySeries(null, windows.start, windows.end);
+  let series =
+    period === "total" ? [] : parseDailySeries(null, windows.start, windows.end);
   try {
-    series = parseDailySeries(
-      await gaql(connection, accessToken, dailySeriesQuery(windows.start, windows.end)),
-      windows.start,
-      windows.end
+    const seriesRaw = await gaql(
+      connection,
+      accessToken,
+      dailySeriesQuery(windows.start, windows.end)
     );
+    series =
+      period === "total"
+        ? parseMonthlySeries(seriesRaw)
+        : parseDailySeries(seriesRaw, windows.start, windows.end);
   } catch (err) {
     notices.push(
       `Gráfico diário indisponível: ${err instanceof Error ? err.message : "erro desconhecido"}`
@@ -389,7 +395,13 @@ async function buildDashboard(
     connected: true,
     account,
     period,
-    periodDays: PERIOD_DAYS[period],
+    periodDays:
+      period === "total"
+        ? Math.floor(
+            (Date.parse(windows.end) - Date.parse(windows.start)) / 86400000
+          ) + 1
+        : PERIOD_DAYS[period],
+    since: windows.start,
     totals: sumMetrics(campaigns),
     previousTotals,
     campaigns,

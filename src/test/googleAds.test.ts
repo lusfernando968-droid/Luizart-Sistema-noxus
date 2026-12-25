@@ -9,6 +9,7 @@ import {
   normalizeCustomerId,
   parseAccount,
   parseDailySeries,
+  parseMonthlySeries,
   parseEntities,
   periodWindows,
   sumMetrics,
@@ -173,5 +174,27 @@ describe("googleAds helpers", () => {
         400
       )
     ).toContain("redirect_uri_mismatch");
+  });
+});
+
+describe("período total do Google Ads", () => {
+  it("janela total desde 2000, sem anterior; série mensal soma por mês", () => {
+    expect(googleAdsPeriodOf("total")).toBe("total");
+    const windows = periodWindows("total", new Date("2026-12-25T15:00:00Z"));
+    expect(windows.start).toBe("2000-01-01");
+    expect(windows.end).toBe("2026-12-25");
+    const raw = [
+      {
+        results: [
+          { segments: { date: "2025-06-10" }, metrics: { impressions: "100", clicks: "5", costMicros: "10000000" } },
+          { segments: { date: "2025-06-20" }, metrics: { impressions: "50", clicks: "5", costMicros: "5000000" } },
+          { segments: { date: "2026-01-03" }, metrics: { impressions: "10", clicks: "1", costMicros: "1000000" } },
+        ],
+      },
+    ];
+    const monthly = parseMonthlySeries(raw);
+    expect(monthly.map((m) => m.date)).toEqual(["2025-06-01", "2026-01-01"]);
+    expect(monthly[0].cost).toBe(15);
+    expect(monthly[0].impressions).toBe(150);
   });
 });
