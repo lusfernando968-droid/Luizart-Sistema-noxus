@@ -1,5 +1,5 @@
 import { NavLink, Outlet } from "react-router-dom";
-import { Instagram as InstagramIcon, Megaphone, Youtube } from "lucide-react";
+import { Instagram as InstagramIcon, Megaphone, Search, Youtube } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // Setor Marketing: agrupa Instagram (métricas/dashboard), Ads
@@ -11,6 +11,7 @@ export default function Marketing() {
     { to: "/marketing/instagram", label: "Instagram", icon: InstagramIcon },
     { to: "/marketing/ads", label: "Ads", icon: Megaphone },
     { to: "/marketing/youtube", label: "YouTube", icon: Youtube },
+    { to: "/marketing/google-ads", label: "Google Ads", icon: Search },
   ];
   return (
     <div className="space-y-6">
@@ -20,7 +21,7 @@ export default function Marketing() {
           Instagram, anúncios e YouTube da @luizzz.art num lugar só
         </p>
       </div>
-      <nav className="flex gap-1.5 border-b border-border pb-3">
+      <nav className="flex flex-wrap gap-1.5 border-b border-border pb-3">
         {tabs.map((tab) => (
           <NavLink
             key={tab.to}
