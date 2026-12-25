@@ -467,7 +467,11 @@ describe("meta ads parsing", () => {
       impressions: 10000,
       clicks: 120,
     });
-    expect(parseAdsInsights({ data: [] }).spend).toBeNull();
+    // data:[] = conta sem veiculação: zero real, não Indisponível
+    expect(parseAdsInsights({ data: [] })).toEqual({
+      spend: 0, impressions: 0, reach: 0, clicks: 0, ctr: 0, cpc: 0,
+    });
+    expect(parseAdsInsights(null).spend).toBeNull();
     const campaign = parseAdsCampaign(
       { id: "c1", name: "Campanha", effective_status: "ACTIVE", objective: "OUTCOME_TRAFFIC" },
       insights

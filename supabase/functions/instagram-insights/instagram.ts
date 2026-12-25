@@ -755,12 +755,10 @@ export function shiftDateKey(dateKey: string, days: number): string {
 
 // ---------------------------------------------------------------------------
 // Meta Ads (aba Ads do setor Marketing).
-// ads_read está na configuração do login unificado, mas o token atual foi
-// gerado selecionando só a conta do Instagram: /me/adaccounts responde
-// "(#200) Missing Permissions" (testado em 2026-12-24). Para liberar:
-// atribuir a conta de anúncios ao usuário do sistema "Noxus Luizart" no
-// portfólio e gerar um token novo selecionando também a conta de
-// anúncios. Até lá a tela mostra o passo de conexão, sem dado inventado.
+// A conta "conta 01" foi atribuída ao usuário do sistema e o token novo
+// (2026-12-25) enxerga /me/adaccounts normalmente. Conta sem campanha
+// responde insights data:[] — isso é zero real, não erro: a tela mostra
+// conta conectada + zeros. Erro de verdade vai em `notice`.
 // ---------------------------------------------------------------------------
 
 export interface AdsAccount {
@@ -785,6 +783,8 @@ export interface AdsCampaign {
 export interface AdsOverview {
   connected: boolean;
   reason: string | null;
+  /** Aviso quando conectado mas algo falhou (erro real da Meta). */
+  notice?: string | null;
   account: AdsAccount | null;
   periodDays: number;
   totals: {
@@ -840,9 +840,16 @@ export function parseAdAccounts(raw: unknown): AdsAccount[] {
   return accounts;
 }
 
-/** Insights de conta/campanha: data[0] com campos numéricos em string. */
+export const ZERO_ADS_TOTALS: AdsOverview["totals"] = {
+  spend: 0, impressions: 0, reach: 0, clicks: 0, ctr: 0, cpc: 0,
+};
+
+/** Insights de conta/campanha: data[0] com campos numéricos em string.
+ * data:[] é resposta válida de conta sem veiculação = zeros reais.
+ * Resposta malformada continua null (Indisponível). */
 export function parseAdsInsights(raw: unknown): AdsOverview["totals"] {
   const list = asRecord(raw)?.data;
+  if (Array.isArray(list) && list.length === 0) return { ...ZERO_ADS_TOTALS };
   const row = Array.isArray(list) ? asRecord(list[0]) : null;
   if (!row) return { ...EMPTY_ADS_TOTALS };
   return {

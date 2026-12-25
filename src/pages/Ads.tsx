@@ -173,6 +173,19 @@ export default function Ads() {
 
       {ads?.connected && (
         <>
+          {ads.notice && (
+            <p className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+              {ads.notice}
+            </p>
+          )}
+          {!ads.notice && ads.campaigns.length === 0 && (
+            <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+              Conta conectada
+              {ads.account?.name ? ` (${ads.account.name})` : ""} — nenhuma
+              campanha criada ainda, então os zeros abaixo são reais. Quando
+              a primeira campanha rodar, gasto e resultados aparecem aqui.
+            </p>
+          )}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-4">
             <StatCard
               icon={Wallet}
