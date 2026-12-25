@@ -3,7 +3,7 @@
 // importa só os tipos via src/lib/youtube.ts. Nenhum segredo passa aqui:
 // client_secret, chave de API e tokens vivem só no banco (service_role).
 
-export type YoutubePeriod = "7d" | "30d" | "90d";
+export type YoutubePeriod = "7d" | "30d" | "90d" | "12m";
 
 export interface YoutubeStatus {
   /** Credenciais (ID/segredo/chave) já salvas no servidor. */
@@ -39,11 +39,21 @@ export interface YoutubeVideo {
   views: number | null;
   likes: number | null;
   comments: number | null;
+  /** Duração em segundos (contentDetails.duration). */
+  durationSeconds: number | null;
+  /** Analytics do período selecionado (null se fora do top da API). */
+  periodViews: number | null;
+  periodMinutesWatched: number | null;
+  periodSubscribersGained: number | null;
 }
 
 export interface YoutubeDayPoint {
-  date: string; // YYYY-MM-DD
+  date: string; // YYYY-MM-DD (ou YYYY-MM no agrupamento mensal)
   views: number;
+  minutesWatched: number;
+  likes: number;
+  comments: number;
+  shares: number;
   subscribersGained: number;
   subscribersLost: number;
   subscribersNet: number;
@@ -51,18 +61,62 @@ export interface YoutubeDayPoint {
   subscribersCumulative: number;
 }
 
+export interface YoutubeTotals {
+  views: number;
+  minutesWatched: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  subscribersGained: number;
+  subscribersLost: number;
+  subscribersNet: number;
+}
+
+export interface YoutubeTrend {
+  key: string;
+  label: string;
+  current: number;
+  previous: number;
+  /** Variação % vs período anterior de mesma duração (null sem base). */
+  changePct: number | null;
+}
+
+export interface YoutubeBreakdownRow {
+  key: string;
+  label: string;
+  views: number;
+  minutesWatched: number;
+}
+
+export interface YoutubeDemographyRow {
+  ageGroup: string;
+  gender: string;
+  viewerPercentage: number;
+}
+
+export interface YoutubeSnapshot {
+  date: string;
+  subscribers: number | null;
+  totalViews: number | null;
+  videoCount: number | null;
+}
+
 export interface YoutubeDashboard {
   connected: true;
   channel: YoutubeChannel;
   period: YoutubePeriod;
   periodDays: number;
+  /** Série do período (diária; mensal quando 12m). */
   series: YoutubeDayPoint[];
-  totals: {
-    views: number;
-    subscribersGained: number;
-    subscribersLost: number;
-    subscribersNet: number;
-  };
+  totals: YoutubeTotals;
+  previousTotals: YoutubeTotals | null;
+  trends: YoutubeTrend[];
+  /** Impressões/CTR de miniatura do período (null se a API não entregar). */
+  impressions: { impressions: number; ctrPct: number | null } | null;
+  trafficSources: YoutubeBreakdownRow[];
+  countries: YoutubeBreakdownRow[];
+  demography: YoutubeDemographyRow[];
+  snapshots: YoutubeSnapshot[];
   videos: YoutubeVideo[];
   notice: string | null;
   fetchedAt: string;
@@ -80,10 +134,11 @@ export const PERIOD_DAYS: Record<YoutubePeriod, number> = {
   "7d": 7,
   "30d": 30,
   "90d": 90,
+  "12m": 365,
 };
 
 export function youtubePeriodOf(value: unknown): YoutubePeriod {
-  return value === "7d" || value === "90d" ? value : "30d";
+  return value === "7d" || value === "90d" || value === "12m" ? value : "30d";
 }
 
 /** URL de consentimento do Google (offline + consent p/ vir refresh token). */
@@ -168,6 +223,21 @@ export function parseUploadVideoIds(raw: unknown): string[] {
   return ids;
 }
 
+export function parseNextPageToken(raw: unknown): string | null {
+  return asString(asRecord(raw)?.nextPageToken);
+}
+
+/** Duração ISO 8601 do YouTube (PT1H2M3S) -> segundos. */
+export function parseDurationSeconds(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const match = value.match(/^P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
+  if (!match) return null;
+  const [, d, h, m, s] = match;
+  return (
+    Number(d ?? 0) * 86400 + Number(h ?? 0) * 3600 + Number(m ?? 0) * 60 + Number(s ?? 0)
+  );
+}
+
 /** videos.list -> vídeos na ordem dos IDs pedidos. */
 export function parseVideos(raw: unknown, orderedIds: string[]): YoutubeVideo[] {
   const items = asRecord(raw)?.items;
@@ -179,6 +249,7 @@ export function parseVideos(raw: unknown, orderedIds: string[]): YoutubeVideo[] 
     if (!videoId) continue;
     const snippet = asRecord(item?.snippet);
     const statistics = asRecord(item?.statistics);
+    const contentDetails = asRecord(item?.contentDetails);
     byId.set(videoId, {
       videoId,
       title: asString(snippet?.title) ?? "Vídeo sem título",
@@ -188,6 +259,10 @@ export function parseVideos(raw: unknown, orderedIds: string[]): YoutubeVideo[] 
       views: parseCount(statistics?.viewCount),
       likes: parseCount(statistics?.likeCount),
       comments: parseCount(statistics?.commentCount),
+      durationSeconds: parseDurationSeconds(contentDetails?.duration),
+      periodViews: null,
+      periodMinutesWatched: null,
+      periodSubscribersGained: null,
     });
   }
   return orderedIds
@@ -211,25 +286,32 @@ export function saoPauloDateKey(now: Date): string {
 }
 
 /**
- * YouTube Analytics (dimensions=day, metrics=views,subscribersGained,
- * subscribersLost) -> série diária completa do período, dias sem dado
- * preenchidos com zero (a API omite dias zerados) e saldo acumulado.
- * O Analytics tem atraso de ~2 dias: os últimos dias podem vir zerados.
+ * YouTube Analytics (dimensions=day, metrics=views,estimatedMinutesWatched,
+ * likes,comments,shares,subscribersGained,subscribersLost) -> série diária
+ * completa do período, dias sem dado preenchidos com zero (a API omite dias
+ * zerados) e saldo acumulado. O Analytics tem atraso de ~2 dias.
  */
+export const ANALYTICS_DAY_METRICS =
+  "views,estimatedMinutesWatched,likes,comments,shares,subscribersGained,subscribersLost";
+
 export function parseAnalyticsSeries(
   raw: unknown,
   endDateKey: string,
   days: number
 ): YoutubeDayPoint[] {
-  const byDate = new Map<string, { views: number; gained: number; lost: number }>();
+  const byDate = new Map<string, Omit<YoutubeDayPoint, "date" | "subscribersNet" | "subscribersCumulative">>();
   const rows = asRecord(raw)?.rows;
   if (Array.isArray(rows)) {
     for (const row of rows) {
       if (!Array.isArray(row) || typeof row[0] !== "string") continue;
       byDate.set(row[0], {
         views: parseCount(row[1]) ?? 0,
-        gained: parseCount(row[2]) ?? 0,
-        lost: parseCount(row[3]) ?? 0,
+        minutesWatched: parseCount(row[2]) ?? 0,
+        likes: parseCount(row[3]) ?? 0,
+        comments: parseCount(row[4]) ?? 0,
+        shares: parseCount(row[5]) ?? 0,
+        subscribersGained: parseCount(row[6]) ?? 0,
+        subscribersLost: parseCount(row[7]) ?? 0,
       });
     }
   }
@@ -237,31 +319,207 @@ export function parseAnalyticsSeries(
   let cumulative = 0;
   for (let offset = days - 1; offset >= 0; offset--) {
     const date = shiftDateKey(endDateKey, -offset);
-    const point = byDate.get(date) ?? { views: 0, gained: 0, lost: 0 };
-    const net = point.gained - point.lost;
+    const point = byDate.get(date) ?? {
+      views: 0, minutesWatched: 0, likes: 0, comments: 0, shares: 0,
+      subscribersGained: 0, subscribersLost: 0,
+    };
+    const net = point.subscribersGained - point.subscribersLost;
     cumulative += net;
-    series.push({
-      date,
-      views: point.views,
-      subscribersGained: point.gained,
-      subscribersLost: point.lost,
-      subscribersNet: net,
-      subscribersCumulative: cumulative,
-    });
+    series.push({ date, ...point, subscribersNet: net, subscribersCumulative: cumulative });
   }
   return series;
 }
 
-export function seriesTotals(series: YoutubeDayPoint[]): YoutubeDashboard["totals"] {
+/** Agrupa a série diária em meses (YYYY-MM) para o período de 12 meses. */
+export function aggregateMonthly(series: YoutubeDayPoint[]): YoutubeDayPoint[] {
+  const byMonth = new Map<string, YoutubeDayPoint>();
+  for (const point of series) {
+    const month = point.date.slice(0, 7);
+    const acc = byMonth.get(month) ?? {
+      date: month, views: 0, minutesWatched: 0, likes: 0, comments: 0, shares: 0,
+      subscribersGained: 0, subscribersLost: 0, subscribersNet: 0, subscribersCumulative: 0,
+    };
+    acc.views += point.views;
+    acc.minutesWatched += point.minutesWatched;
+    acc.likes += point.likes;
+    acc.comments += point.comments;
+    acc.shares += point.shares;
+    acc.subscribersGained += point.subscribersGained;
+    acc.subscribersLost += point.subscribersLost;
+    acc.subscribersNet += point.subscribersNet;
+    acc.subscribersCumulative = point.subscribersCumulative;
+    byMonth.set(month, acc);
+  }
+  return [...byMonth.values()];
+}
+
+export function seriesTotals(series: YoutubeDayPoint[]): YoutubeTotals {
   return series.reduce(
     (acc, point) => ({
       views: acc.views + point.views,
+      minutesWatched: acc.minutesWatched + point.minutesWatched,
+      likes: acc.likes + point.likes,
+      comments: acc.comments + point.comments,
+      shares: acc.shares + point.shares,
       subscribersGained: acc.subscribersGained + point.subscribersGained,
       subscribersLost: acc.subscribersLost + point.subscribersLost,
       subscribersNet: acc.subscribersNet + point.subscribersNet,
     }),
-    { views: 0, subscribersGained: 0, subscribersLost: 0, subscribersNet: 0 }
+    {
+      views: 0, minutesWatched: 0, likes: 0, comments: 0, shares: 0,
+      subscribersGained: 0, subscribersLost: 0, subscribersNet: 0,
+    }
   );
+}
+
+export function trendPct(current: number, previous: number | null | undefined): number | null {
+  if (previous === null || previous === undefined || previous === 0) return null;
+  return ((current - previous) / Math.abs(previous)) * 100;
+}
+
+export function buildYoutubeTrends(
+  totals: YoutubeTotals,
+  previous: YoutubeTotals | null
+): YoutubeTrend[] {
+  const defs: { key: keyof YoutubeTotals; label: string }[] = [
+    { key: "views", label: "Views" },
+    { key: "minutesWatched", label: "Tempo assistido (min)" },
+    { key: "subscribersNet", label: "Saldo de inscritos" },
+    { key: "likes", label: "Likes" },
+    { key: "comments", label: "Comentários" },
+    { key: "shares", label: "Compartilhamentos" },
+  ];
+  return defs.map(({ key, label }) => ({
+    key,
+    label,
+    current: totals[key],
+    previous: previous?.[key] ?? 0,
+    changePct: trendPct(totals[key], previous?.[key]),
+  }));
+}
+
+const TRAFFIC_SOURCE_LABELS: Record<string, string> = {
+  YT_SEARCH: "Busca do YouTube",
+  RELATED_VIDEO: "Vídeos sugeridos",
+  EXT_URL: "Externo (links fora do YouTube)",
+  YT_CHANNEL: "Página do canal",
+  YT_OTHER_PAGE: "Outras páginas do YouTube",
+  SUBSCRIBER: "Feed de inscrições",
+  NO_LINK_OTHER: "Direto / desconhecido",
+  NO_LINK_EMBEDDED: "Incorporado (embed)",
+  PLAYLIST: "Playlists",
+  END_SCREEN: "Telas finais",
+  NOTIFICATION: "Notificações",
+  YT_SHORTS: "Shorts",
+  SEARCH: "Busca",
+  ADVERTISING: "Anúncios",
+  PROMOTED: "Promovido",
+  HASHTAGS: "Hashtags",
+  SOUND_PAGE: "Página de som",
+  LIVE_REDIRECT: "Redirecionamento de live",
+};
+
+/**
+ * Breakdown do Analytics (dimensions=X, metrics=views,estimatedMinutesWatched)
+ * -> linhas ordenadas por views. `labels` traduz as chaves conhecidas.
+ */
+export function parseBreakdown(
+  raw: unknown,
+  labels: Record<string, string> = {}
+): YoutubeBreakdownRow[] {
+  const rows = asRecord(raw)?.rows;
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((row): row is unknown[] => Array.isArray(row) && typeof row[0] === "string")
+    .map((row) => ({
+      key: row[0] as string,
+      label: labels[row[0] as string] ?? (row[0] as string),
+      views: parseCount(row[1]) ?? 0,
+      minutesWatched: parseCount(row[2]) ?? 0,
+    }))
+    .sort((a, b) => b.views - a.views);
+}
+
+export function parseTrafficSources(raw: unknown): YoutubeBreakdownRow[] {
+  return parseBreakdown(raw, TRAFFIC_SOURCE_LABELS);
+}
+
+const COUNTRY_LABELS: Record<string, string> = {
+  BR: "Brasil", US: "Estados Unidos", PT: "Portugal", AR: "Argentina",
+  MX: "México", ES: "Espanha", AO: "Angola", MZ: "Moçambique",
+  PY: "Paraguai", UY: "Uruguai", CL: "Chile", CO: "Colômbia",
+  DE: "Alemanha", FR: "França", IT: "Itália", GB: "Reino Unido",
+  JP: "Japão", CA: "Canadá", AU: "Austrália",
+};
+
+export function parseCountries(raw: unknown): YoutubeBreakdownRow[] {
+  return parseBreakdown(raw, COUNTRY_LABELS);
+}
+
+/** Demografia (dimensions=ageGroup,gender, metrics=viewerPercentage). */
+export function parseDemography(raw: unknown): YoutubeDemographyRow[] {
+  const rows = asRecord(raw)?.rows;
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter(
+      (row): row is unknown[] =>
+        Array.isArray(row) && typeof row[0] === "string" && typeof row[1] === "string"
+    )
+    .map((row) => ({
+      ageGroup: (row[0] as string).replace("age", "").replace("_", "–"),
+      gender: row[1] === "female" ? "Feminino" : row[1] === "male" ? "Masculino" : "Outro",
+      viewerPercentage: parseCount(row[2]) ?? 0,
+    }))
+    .sort((a, b) => b.viewerPercentage - a.viewerPercentage);
+}
+
+/**
+ * Analytics por vídeo (dimensions=video,
+ * metrics=views,estimatedMinutesWatched,subscribersGained) -> mapa por ID.
+ */
+export function parseVideoAnalytics(
+  raw: unknown
+): Map<string, { views: number; minutesWatched: number; subscribersGained: number }> {
+  const map = new Map<string, { views: number; minutesWatched: number; subscribersGained: number }>();
+  const rows = asRecord(raw)?.rows;
+  if (!Array.isArray(rows)) return map;
+  for (const row of rows) {
+    if (!Array.isArray(row) || typeof row[0] !== "string") continue;
+    map.set(row[0], {
+      views: parseCount(row[1]) ?? 0,
+      minutesWatched: parseCount(row[2]) ?? 0,
+      subscribersGained: parseCount(row[3]) ?? 0,
+    });
+  }
+  return map;
+}
+
+/**
+ * Impressões de miniatura (metrics=impressions,impressionClickThroughRate,
+ * sem dimensão ou dimensions=day) -> total + CTR médio ponderado simples.
+ * Nem todo canal/período tem esse dado na API; null quando não vem.
+ */
+export function parseImpressions(
+  raw: unknown
+): { impressions: number; ctrPct: number | null } | null {
+  const rows = asRecord(raw)?.rows;
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  let impressions = 0;
+  let weightedCtr = 0;
+  for (const row of rows) {
+    if (!Array.isArray(row)) continue;
+    // Com dimensions=day: [dia, impressões, ctr]; sem dimensão: [impressões, ctr].
+    const offset = typeof row[0] === "string" ? 1 : 0;
+    const imp = parseCount(row[offset]) ?? 0;
+    const ctr = parseCount(row[offset + 1]);
+    impressions += imp;
+    if (ctr !== null) weightedCtr += imp * ctr;
+  }
+  if (impressions === 0) return null;
+  return {
+    impressions,
+    ctrPct: weightedCtr > 0 ? weightedCtr / impressions : null,
+  };
 }
 
 /**

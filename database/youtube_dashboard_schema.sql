@@ -45,3 +45,20 @@ GRANT ALL ON TABLE luizart.youtube_connection TO service_role;
 -- A Edge Function valida o usuário do Noxus na tabela de equipe
 -- (login atual é por código de acesso, não Supabase Auth).
 GRANT SELECT ON TABLE luizart.team TO service_role;
+
+-- Snapshots diários próprios (padrão instagram_snapshots): a Edge Function
+-- grava 1 linha/dia ao abrir o dashboard, para histórico absoluto de
+-- inscritos/views independente do atraso/limites do Analytics.
+CREATE TABLE IF NOT EXISTS luizart.youtube_snapshots (
+    snapshot_date DATE PRIMARY KEY,
+    subscribers BIGINT NULL,
+    total_views BIGINT NULL,
+    video_count BIGINT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE luizart.youtube_snapshots ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE luizart.youtube_snapshots FROM anon, authenticated;
+
+GRANT ALL ON TABLE luizart.youtube_snapshots TO service_role;
