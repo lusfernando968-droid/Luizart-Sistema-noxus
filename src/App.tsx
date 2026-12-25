@@ -23,6 +23,7 @@ import Instagram from "./pages/Instagram";
 import Marketing from "./pages/Marketing";
 import Ads from "./pages/Ads";
 import YouTube from "./pages/YouTube";
+import GoogleAds from "./pages/GoogleAds";
 import { Layout } from "@/components/Layout";
 
 // Authenticated layout wrapper
@@ -75,6 +76,7 @@ const App = () => (
                 <Route path="instagram" element={<Instagram />} />
                 <Route path="ads" element={<Ads />} />
                 <Route path="youtube" element={<YouTube />} />
+                <Route path="google-ads" element={<GoogleAds />} />
               </Route>
               <Route path="/instagram" element={<Navigate to="/marketing/instagram" replace />} />
               <Route path="/configuracoes" element={<Settings />} />
