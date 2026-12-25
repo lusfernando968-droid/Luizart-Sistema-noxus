@@ -109,6 +109,7 @@ export default function Instagram() {
   const [state, setState] = useState<ViewState>({ kind: "loading" });
   const [tokenInput, setTokenInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
 
   const load = useCallback(async (forceRefresh = false) => {
     setState((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
@@ -157,13 +158,18 @@ export default function Instagram() {
     }
   };
 
+  // Confirmação inline em dois passos (sem window.confirm, que pode ser
+  // suprimido pelo navegador e fazer o clique não produzir efeito).
   const handleDisconnect = async () => {
-    if (!window.confirm("Desconectar o Instagram do Noxus? O histórico salvo também será apagado.")) {
-      return;
-    }
     setBusy(true);
     try {
       const status = await disconnectInstagram();
+      if (status.connected) {
+        throw new Error(
+          "O servidor respondeu que a conta continua conectada. Tente de novo."
+        );
+      }
+      setConfirmingDisconnect(false);
       toast.success("Instagram desconectado.");
       setState({ kind: "not-connected", status });
     } catch (err) {
@@ -211,15 +217,43 @@ export default function Instagram() {
               )}
               Atualizar
             </Button>
-            <Button
-              variant="ghost"
-              onClick={handleDisconnect}
-              disabled={busy}
-              className="gap-2 text-destructive hover:text-destructive"
-            >
-              <Unlink className="h-4 w-4" />
-              Desconectar
-            </Button>
+            {confirmingDisconnect ? (
+              <>
+                <span className="text-sm text-muted-foreground self-center">
+                  Apaga a conexão e o histórico salvo.
+                </span>
+                <Button
+                  variant="destructive"
+                  onClick={() => void handleDisconnect()}
+                  disabled={busy}
+                  className="gap-2 flex-1 sm:flex-none"
+                >
+                  {busy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Unlink className="h-4 w-4" />
+                  )}
+                  Confirmar desconexão
+                </Button>
+                <Button
+                  variant="ghost"
+                  onClick={() => setConfirmingDisconnect(false)}
+                  disabled={busy}
+                >
+                  Cancelar
+                </Button>
+              </>
+            ) : (
+              <Button
+                variant="ghost"
+                onClick={() => setConfirmingDisconnect(true)}
+                disabled={busy}
+                className="gap-2 text-destructive hover:text-destructive"
+              >
+                <Unlink className="h-4 w-4" />
+                Desconectar
+              </Button>
+            )}
           </div>
         )}
       </div>
