@@ -1267,7 +1267,7 @@ const Strategy = () => {
       setScriptIdea(null);
       await fetchStrategicData();
       if (openStudioAfter) {
-        navigate("/cursos");
+        navigate("/alunos/curso");
       }
     } catch (e) {
       toast.error("Erro ao salvar roteiro.");

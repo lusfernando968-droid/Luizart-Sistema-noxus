@@ -22,7 +22,6 @@ import {
   ChevronRight,
   Shield,
   GraduationCap,
-  Target,
   Compass,
   Package,
   Megaphone,
@@ -68,8 +67,7 @@ export function AppSidebar() {
     { title: "Clientes", path: "/clientes", icon: Users },
     { title: "Financeiro", path: "/financeiro", icon: DollarSign },
     { title: "Estoque", path: "/estoque", icon: Package },
-    { title: "Cursos", path: "/cursos", icon: GraduationCap },
-    { title: "Mentorias", path: "/mentorias", icon: Target },
+    { title: "Alunos", path: "/alunos", icon: GraduationCap },
     { title: "Marketing", path: "/marketing", icon: Megaphone },
   ];
 

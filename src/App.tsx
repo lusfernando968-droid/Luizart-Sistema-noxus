@@ -16,6 +16,7 @@ import MentorshipOnboardingForm from "./pages/MentorshipOnboardingForm";
 import NotFound from "./pages/NotFound";
 import Courses from "./pages/Courses";
 import Mentorship from "./pages/Mentorship";
+import Students from "./pages/Students";
 import Strategy from "./pages/Strategy";
 import Settings from "./pages/Settings";
 import Inventory from "./pages/Inventory";
@@ -34,7 +35,7 @@ const AuthLayout = () => {
   const isAssistant = user?.role === 'ASSISTANT' || user?.name?.includes('Gabriel');
   const path = window.location.pathname;
 
-  if (isAssistant && (path === '/dashboard' || path === '/cursos' || path === '/mentorias' || path === '/equipe' || path === '/estrategia' || path === '/estoque' || path === '/instagram' || path.startsWith('/marketing'))) {
+  if (isAssistant && (path === '/dashboard' || path === '/cursos' || path === '/mentorias' || path.startsWith('/alunos') || path === '/equipe' || path === '/estrategia' || path === '/estoque' || path === '/instagram' || path.startsWith('/marketing'))) {
     return <Navigate to="/agenda" replace />;
   }
 
@@ -69,8 +70,13 @@ const App = () => (
               <Route path="/estoque" element={<Inventory />} />
               <Route path="/equipe" element={<Team />} />
               <Route path="/perfil" element={<Profile />} />
-              <Route path="/cursos" element={<Courses />} />
-              <Route path="/mentorias" element={<Mentorship />} />
+              <Route path="/alunos" element={<Students />}>
+                <Route index element={<Navigate to="/alunos/mentoria" replace />} />
+                <Route path="mentoria" element={<Mentorship />} />
+                <Route path="curso" element={<Courses />} />
+              </Route>
+              <Route path="/cursos" element={<Navigate to="/alunos/curso" replace />} />
+              <Route path="/mentorias" element={<Navigate to="/alunos/mentoria" replace />} />
               <Route path="/estrategia" element={<Strategy />} />
               <Route path="/marketing" element={<Marketing />}>
                 <Route index element={<Navigate to="/marketing/visao-geral" replace />} />
