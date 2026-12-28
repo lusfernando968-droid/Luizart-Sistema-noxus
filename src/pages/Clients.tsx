@@ -1334,12 +1334,12 @@ const Clients = () => {
         </TabsContent>
 
         <Dialog open={!!selectedClient} onOpenChange={(open) => !open && setSelectedClient(null)}>
-          <DialogContent className="w-[96vw] sm:w-[95vw] sm:max-w-[780px] max-h-[92vh] overflow-y-auto p-0 border-0 gap-0 bg-transparent shadow-none">
-            <div className="bg-background rounded-xl overflow-x-hidden w-full">
+          <DialogContent className="flex w-[96vw] flex-col overflow-hidden rounded-2xl border-0 bg-background p-0 shadow-xl gap-0 sm:w-[95vw] sm:max-w-[780px] max-h-[calc(100dvh_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom)_-_1.5rem)] sm:max-h-[92vh]">
+            <div className="w-full overflow-x-hidden overflow-y-auto overscroll-contain bg-background">
               {selectedClient && (
-                <div className="space-y-3.5 sm:space-y-5 p-3 sm:p-5">
+                <div className="space-y-3.5 p-3 pt-16 sm:space-y-5 sm:p-5 sm:pt-16">
                   <div className="bg-card rounded-xl border shadow-sm p-4 sm:p-6 text-foreground space-y-4">
-                    <div className="flex items-start justify-between gap-3 pr-7 sm:pr-8">
+                    <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
                         <AvatarUpload clientId={selectedClient.id} name={selectedClient.name} avatarUrl={selectedClient.avatar_url} sizeClass="h-12 w-12 sm:h-16 sm:w-16" textClass="text-lg sm:text-xl" onUploaded={(url) => { setSelectedClient({ ...selectedClient, avatar_url: url }); fetchClients(); }} />
                         <div className="min-w-0 flex-1">
