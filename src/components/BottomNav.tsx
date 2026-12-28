@@ -73,7 +73,7 @@ export function BottomNav() {
   }
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-50 lg:hidden bg-sidebar border-t border-sidebar-border safe-area-bottom">
+    <nav className="fixed bottom-0 left-0 right-0 z-50 lg:hidden bg-[#0f172a] shadow-none safe-area-bottom">
       <div className="flex items-stretch h-16">
         {navItems.map((item) => {
           const isActive = location.pathname === item.path;

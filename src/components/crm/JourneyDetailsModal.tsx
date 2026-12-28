@@ -20,7 +20,7 @@ export function JourneyDetailsModal({ open, onOpenChange, journey, client, anamn
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[600px] bg-background/95 backdrop-blur-xl border-border max-h-[85vh] p-0 flex flex-col">
+      <DialogContent className="sm:max-w-[600px] bg-background border-border max-h-[85vh] p-0 flex flex-col">
         <DialogHeader className="p-6 pb-4 border-b">
           <DialogTitle className="flex items-center justify-between text-xl">
             <div className="flex items-center gap-2">

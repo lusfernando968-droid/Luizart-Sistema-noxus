@@ -78,11 +78,10 @@ export function MobileHeader() {
     <>
       {/* Header fixo no topo — apenas mobile */}
       <header 
-        className="fixed top-0 left-0 right-0 z-50 lg:hidden bg-sidebar border-b border-sidebar-border flex items-center justify-between px-4"
+        className="fixed top-0 left-0 right-0 z-50 lg:hidden bg-[#0f172a] flex items-center justify-between px-4 shadow-none"
         style={{ 
-          paddingTop: 'max(var(--safe-area-inset-top), 0.75rem)', 
-          paddingBottom: '0.75rem',
-          minHeight: 'calc(3.5rem + var(--safe-area-inset-top))'
+          paddingTop: 'var(--safe-area-inset-top)',
+          height: 'calc(3.5rem + var(--safe-area-inset-top))'
         }}
       >
         {/* Hambúrguer + Logo */}
@@ -120,16 +119,15 @@ export function MobileHeader() {
       {/* Nav Sheet (Esquerda) */}
       <div
         className={cn(
-          "fixed top-0 left-0 z-[70] h-full w-[70vw] max-w-[280px] bg-sidebar flex flex-col shadow-2xl transition-transform duration-300 ease-in-out lg:hidden",
+          "fixed top-0 left-0 z-[70] h-full w-[70vw] max-w-[280px] bg-[#0f172a] flex flex-col shadow-none transition-transform duration-300 ease-in-out lg:hidden",
           isNavOpen ? "translate-x-0" : "-translate-x-full"
         )}
       >
         <div 
           className="flex items-center justify-between px-5 border-b border-sidebar-border"
           style={{
-            paddingTop: 'max(var(--safe-area-inset-top), 0.75rem)',
-            paddingBottom: '0.75rem',
-            minHeight: 'calc(3.5rem + var(--safe-area-inset-top))'
+            paddingTop: 'var(--safe-area-inset-top)',
+            height: 'calc(3.5rem + var(--safe-area-inset-top))'
           }}
         >
           <img src="/logo-app-noxus.png" alt="Noxus" className="h-7 w-auto object-contain" />

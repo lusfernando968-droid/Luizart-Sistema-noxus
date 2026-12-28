@@ -110,8 +110,13 @@
     @apply border-border;
   }
 
+  html {
+    background-color: #0f172a;
+  }
+
   body {
     @apply bg-background text-foreground font-sans antialiased;
+    overscroll-behavior-y: none;
     font-family: 'Inter', sans-serif;
   }
 }
