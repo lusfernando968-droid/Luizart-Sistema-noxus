@@ -31,6 +31,7 @@ import {
   X
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { AvatarUpload } from "@/components/AvatarUpload";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -1148,17 +1149,7 @@ const Mentorship = () => {
                           setDossierTab("ficha");
                         }}
                       >
-                        <div className="h-12 w-12 rounded-full bg-primary/10 text-primary font-bold text-lg flex items-center justify-center shrink-0 overflow-hidden">
-                          {client.avatar_url ? (
-                            <img
-                              src={client.avatar_url}
-                              alt={client.name}
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            client.name.charAt(0).toUpperCase()
-                          )}
-                        </div>
+                        <AvatarUpload clientId={client.id} name={client.name} avatarUrl={client.avatar_url} onUploaded={() => fetchAllData()} />
                         <div className="min-w-0">
                           <h3 className="font-bold text-base text-foreground truncate hover:text-primary transition-colors">
                             {client.name}
@@ -1955,17 +1946,7 @@ const Mentorship = () => {
               {/* Cabeçalho do Dossiê */}
               <div className="p-6 pb-4 border-b bg-card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-4 min-w-0">
-                  <div className="h-14 w-14 rounded-full bg-primary/10 text-primary font-bold text-xl flex items-center justify-center shrink-0 overflow-hidden">
-                    {selectedMenteeData.client.avatar_url ? (
-                      <img
-                        src={selectedMenteeData.client.avatar_url}
-                        alt={selectedMenteeData.client.name}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      selectedMenteeData.client.name.charAt(0).toUpperCase()
-                    )}
-                  </div>
+                  <AvatarUpload clientId={selectedMenteeData.client.id} name={selectedMenteeData.client.name} avatarUrl={selectedMenteeData.client.avatar_url} sizeClass="h-14 w-14" textClass="text-xl" onUploaded={() => fetchAllData()} />
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <h2 className="text-xl font-bold text-foreground truncate">

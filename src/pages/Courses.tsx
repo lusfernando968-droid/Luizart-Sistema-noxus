@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { CourseMotionStudio } from "@/components/courses/CourseMotionStudio";
 import { Button } from "@/components/ui/button";
+import { AvatarUpload } from "@/components/AvatarUpload";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { supabase } from "@/lib/supabase";
 import { toast } from "sonner";
@@ -1498,18 +1499,8 @@ const Courses = () => {
                         <UserMinus className="w-4 h-4" />
                       </Button>
                     </div>
-                    <div className="h-16 w-16 rounded-full bg-primary/10 text-primary flex items-center justify-center mb-3 overflow-hidden">
-                      {student.avatar_url ? (
-                        <img
-                          src={student.avatar_url}
-                          alt={student.name}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <span className="text-xl font-bold">
-                          {student.name.charAt(0).toUpperCase()}
-                        </span>
-                      )}
+                    <div className="mb-3">
+                      <AvatarUpload clientId={student.id} name={student.name} avatarUrl={student.avatar_url} sizeClass="h-16 w-16" textClass="text-xl" onUploaded={() => fetchClients()} />
                     </div>
                     <h3 className="font-bold text-foreground line-clamp-1">
                       {student.name}
