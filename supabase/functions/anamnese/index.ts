@@ -129,7 +129,7 @@ function sanitizePayload(kind: AnamnesisKind, p: any) {
   const allowed = [
     "full_name","whatsapp","instagram","birth_date","cpf","signed_name","discovery_source",
     "emergency_name","emergency_phone","conditions","conditions_reviewed","has_allergies","allergies",
-    "uses_medication","medications","other_health","anesthetic_cream","recent_procedures",
+    "uses_medication","medications","other_health","recent_procedures",
     "changed_medication","changed_illness","changed_allergy","pregnancy","alcohol_24h","skin_injury",
     "previous_reaction","changes_detail","accept_truth","accept_risks","accept_privacy","accept_image",
     "guardian_name","guardian_cpf","guardian_consent","project_label","project_location",
