@@ -25,6 +25,7 @@ import {
   Compass,
   Package,
   Megaphone,
+  PenTool,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -60,6 +61,7 @@ export function AppSidebar() {
     { title: "Agenda", path: "/agenda", icon: Calendar },
     { title: "Clientes", path: "/clientes", icon: Users },
     { title: "Financeiro", path: "/financeiro", icon: DollarSign },
+    { title: "Decalque", path: "/decalque", icon: PenTool },
   ] : [
     { title: "Dashboard", path: "/dashboard", icon: LayoutDashboard },
     { title: "QG Estratégico", path: "/estrategia", icon: Compass },
@@ -69,6 +71,7 @@ export function AppSidebar() {
     { title: "Estoque", path: "/estoque", icon: Package },
     { title: "Alunos", path: "/alunos", icon: GraduationCap },
     { title: "Marketing", path: "/marketing", icon: Megaphone },
+    { title: "Decalque", path: "/decalque", icon: PenTool },
   ];
 
   const isDemoMode = localStorage.getItem("noxus_demo_mode") === "true";

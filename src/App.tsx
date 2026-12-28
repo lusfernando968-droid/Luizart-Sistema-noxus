@@ -26,6 +26,7 @@ import Ads from "./pages/Ads";
 import YouTube from "./pages/YouTube";
 import GoogleAds from "./pages/GoogleAds";
 import MarketingOverview from "./pages/MarketingOverview";
+import Decalque from "./pages/Decalque";
 import { Layout } from "@/components/Layout";
 
 // Authenticated layout wrapper
@@ -69,6 +70,7 @@ const App = () => (
               <Route path="/clientes" element={<Clients />} />
               <Route path="/financeiro" element={<Financial />} />
               <Route path="/estoque" element={<Inventory />} />
+              <Route path="/decalque" element={<Decalque />} />
               <Route path="/equipe" element={<Team />} />
               <Route path="/perfil" element={<Profile />} />
               <Route path="/alunos" element={<Students />}>
