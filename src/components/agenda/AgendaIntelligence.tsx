@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { openWhatsApp } from "@/lib/whatsapp";
 import { toast } from "sonner";
+import { ZoomableAvatar } from "@/components/AvatarZoom";
 
 type SectionKey = "tomorrow" | "7days" | "2months" | "1year" | "today";
 
@@ -186,17 +187,7 @@ export function AgendaIntelligence({ appointments, clients }: any) {
                     >
                       {/* Esquerda: Avatar Compacto + Nome e Sublinha Única */}
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="h-8 w-8 rounded-full bg-primary/10 text-primary text-xs font-bold flex items-center justify-center shrink-0">
-                          {clientObj?.avatar_url ? (
-                            <img
-                              src={clientObj.avatar_url}
-                              alt={resolvedName}
-                              className="h-full w-full rounded-full object-cover"
-                            />
-                          ) : (
-                            resolvedName.charAt(0).toUpperCase()
-                          )}
-                        </div>
+                        <ZoomableAvatar name={resolvedName} avatarUrl={clientObj?.avatar_url} className="h-8 w-8 rounded-full bg-primary/10 text-primary text-xs font-bold flex items-center justify-center shrink-0 overflow-hidden" />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className="font-bold text-xs sm:text-sm text-foreground truncate">

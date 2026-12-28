@@ -3,6 +3,7 @@ import { Camera, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { uploadClientAvatar } from "@/lib/avatar";
 import { cn } from "@/lib/utils";
+import { AvatarPreviewOverlay, useAvatarLongPress } from "@/components/AvatarZoom";
 
 interface AvatarUploadProps {
   clientId: string;
@@ -27,6 +28,7 @@ export function AvatarUpload({
   const [uploading, setUploading] = useState(false);
   const [localUrl, setLocalUrl] = useState<string | null>(null);
   const shownUrl = localUrl ?? avatarUrl;
+  const zoom = useAvatarLongPress(!!shownUrl);
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
@@ -50,13 +52,16 @@ export function AvatarUpload({
   };
 
   return (
+    <>
     <button
       type="button"
-      title="Trocar foto"
+      title="Trocar foto (segure para ampliar)"
       aria-label={`Trocar foto de ${name}`}
       disabled={uploading}
+      {...zoom.handlers}
       onClick={(e) => {
         e.stopPropagation();
+        if (zoom.consumeClick()) return;
         inputRef.current?.click();
       }}
       className={cn(
@@ -86,5 +91,7 @@ export function AvatarUpload({
         onChange={(e) => handleFile(e.target.files?.[0])}
       />
     </button>
+    <AvatarPreviewOverlay open={zoom.open} name={name} avatarUrl={shownUrl} onClose={zoom.close} />
+    </>
   );
 }

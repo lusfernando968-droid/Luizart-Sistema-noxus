@@ -29,6 +29,7 @@ import { AgendaReschedule } from "@/components/agenda/AgendaReschedule";
 import { AgendaRegistry } from "@/components/agenda/AgendaRegistry";
 import { supabase } from "@/lib/supabase";
 import { AvatarUpload } from "@/components/AvatarUpload";
+import { ZoomableAvatar } from "@/components/AvatarZoom";
 import { openWhatsApp } from "@/lib/whatsapp";
 import { formatCancellationSummary } from "@/lib/cancellations";
 import { formatCheckoutProductsWithTotal } from "@/lib/checkoutProducts";
@@ -2410,13 +2411,7 @@ const Clients = () => {
                               >
                                 <div className="flex items-center justify-between gap-2">
                                   <div className="flex items-center gap-2 min-w-0">
-                                    <div className="h-8 w-8 rounded-full bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0">
-                                      {journey.client?.avatar_url ? (
-                                        <img src={journey.client.avatar_url} alt={journey.client.name} className="h-full w-full rounded-full object-cover" />
-                                      ) : (
-                                        journey.client?.name?.charAt(0) || '?'
-                                      )}
-                                    </div>
+                                    <ZoomableAvatar name={journey.client?.name || "?"} avatarUrl={journey.client?.avatar_url} className="h-8 w-8 rounded-full bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden" />
                                     <div className="overflow-hidden min-w-0">
                                       <div className="flex items-center gap-1">
                                         <h4 className="font-bold text-xs text-foreground group-hover:text-primary transition-colors truncate">
@@ -2561,13 +2556,7 @@ const Clients = () => {
                           >
                             <TableCell className="font-medium text-xs">
                               <div className="flex items-center gap-2">
-                                <div className="h-7 w-7 rounded-full bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0">
-                                  {foundClient.avatar_url ? (
-                                    <img src={foundClient.avatar_url} alt={foundClient.name} className="h-full w-full rounded-full object-cover" />
-                                  ) : (
-                                    foundClient.name.charAt(0)
-                                  )}
-                                </div>
+                                <ZoomableAvatar name={foundClient.name} avatarUrl={foundClient.avatar_url} className="h-7 w-7 rounded-full bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden" />
                                 <div className="flex flex-col">
                                   <span className="font-bold text-foreground">{foundClient.name}</span>
                                   {journey.client?.is_student && (
@@ -2738,17 +2727,7 @@ const Clients = () => {
                           className="p-3.5 flex items-start justify-between gap-3 cursor-pointer hover:bg-muted/15 transition-colors"
                         >
                           <div className="flex items-start gap-3 min-w-0 flex-1">
-                            <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary text-xs font-bold flex items-center justify-center shrink-0 border border-primary/15">
-                              {client.avatar_url ? (
-                                <img
-                                  src={client.avatar_url}
-                                  alt={client.name}
-                                  className="h-full w-full rounded-xl object-cover"
-                                />
-                              ) : (
-                                client.name.charAt(0).toUpperCase()
-                              )}
-                            </div>
+                            <ZoomableAvatar name={client.name} avatarUrl={client.avatar_url} imgClassName="rounded-xl" className="h-10 w-10 rounded-xl bg-primary/10 text-primary text-xs font-bold flex items-center justify-center shrink-0 border border-primary/15 overflow-hidden" />
                             <div className="min-w-0 flex-1 space-y-1">
                               <span className="font-bold text-sm text-foreground block truncate">
                                 {client.name}

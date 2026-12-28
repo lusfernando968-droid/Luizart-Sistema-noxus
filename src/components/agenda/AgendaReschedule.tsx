@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { WaitlistReallocateModal, FreedSlotInfo } from "@/components/crm/WaitlistReallocateModal";
 import { supabase } from "@/lib/supabase";
 import { toast } from "sonner";
+import { ZoomableAvatar } from "@/components/AvatarZoom";
 
 export function AgendaReschedule({ appointments, clients, onEdit, onRefresh, onCheckout }: any) {
   const [search, setSearch] = useState("");
@@ -186,17 +187,7 @@ export function AgendaReschedule({ appointments, clients, onEdit, onRefresh, onC
                   {/* Bloco Superior: Dados do Cliente + Valor e Status */}
                   <div className="p-3.5 flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary text-xs font-bold flex items-center justify-center shrink-0 border border-primary/15">
-                        {clientObj?.avatar_url ? (
-                          <img
-                            src={clientObj.avatar_url}
-                            alt={resolvedName}
-                            className="h-full w-full rounded-xl object-cover"
-                          />
-                        ) : (
-                          resolvedName.charAt(0).toUpperCase()
-                        )}
-                      </div>
+                      <ZoomableAvatar name={resolvedName} avatarUrl={clientObj?.avatar_url} imgClassName="rounded-xl" className="h-10 w-10 rounded-xl bg-primary/10 text-primary text-xs font-bold flex items-center justify-center shrink-0 border border-primary/15 overflow-hidden" />
                       <div className="min-w-0 space-y-1">
                         <span className="font-bold text-sm text-foreground block truncate">
                           {resolvedName}

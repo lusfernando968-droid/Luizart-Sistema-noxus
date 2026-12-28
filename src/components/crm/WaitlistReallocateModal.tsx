@@ -6,6 +6,7 @@ import { Search, MessageCircle, CalendarPlus, Clock, Users, Check } from "lucide
 import { supabase } from "@/lib/supabase";
 import { openWhatsApp } from "@/lib/whatsapp";
 import { toast } from "sonner";
+import { ZoomableAvatar } from "@/components/AvatarZoom";
 
 export interface FreedSlotInfo {
   appointmentId?: string;
@@ -256,17 +257,7 @@ export function WaitlistReallocateModal({
                   className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-accent/30 transition-colors"
                 >
                   <div className="flex items-start gap-3 min-w-0">
-                    <div className="h-9 w-9 rounded-full bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
-                      {client.avatar_url ? (
-                        <img
-                          src={client.avatar_url}
-                          alt={client.name}
-                          className="h-full w-full rounded-full object-cover"
-                        />
-                      ) : (
-                        (client.name || "C").charAt(0).toUpperCase()
-                      )}
-                    </div>
+                    <ZoomableAvatar name={client.name || "C"} avatarUrl={client.avatar_url} className="h-9 w-9 rounded-full bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0 mt-0.5 overflow-hidden" />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-bold text-sm text-foreground truncate">
