@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/lib/supabase";
 import { sessionBadge, completedSessions } from "@/lib/projectSessions";
+import { sendAnamnesisWhatsApp } from "@/lib/anamnese";
 import { toast } from "sonner";
 import { PlayCircle, MapPin, Ruler, Palette, User, ArrowRight, CheckCircle2, XCircle, Clock, CalendarClock, MessageCircle, Copy, Link as LinkIcon, Send, HeartPulse, Search, Star, Zap, FileText } from "lucide-react";
 
@@ -755,9 +756,9 @@ export function JourneyPlaybookModal({ open, onOpenChange, client, journeyId, on
               <Button
                 variant="outline"
                 className="w-full justify-between h-auto p-3 bg-card hover:bg-accent/40 border-border text-left"
-                onClick={() => {
-                  const link = `${window.location.origin}/anamnese/${client.id}`;
-                  handleSendWhatsApp(`Antes da nossa sessão, preciso que você preencha rapidinho essa ficha de anamnese. É super importante para a segurança do procedimento:\n\n${link}`);
+                onClick={async () => {
+                  try { await sendAnamnesisWhatsApp({ clientId: client.id, clientName: client.name, phone: client.phone, journeyId: activeJourney?.id, projectLabel: leanSummary || activeJourney?.playbook_data?.projectSummary, projectLocation: tattooLocation }); }
+                  catch (e: any) { toast.error(e.message || "Erro ao gerar link de anamnese."); }
                 }}
               >
                 <div className="flex flex-col gap-1">

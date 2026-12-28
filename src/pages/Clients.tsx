@@ -34,6 +34,7 @@ import { openWhatsApp } from "@/lib/whatsapp";
 import { formatCancellationSummary } from "@/lib/cancellations";
 import { formatCheckoutProductsWithTotal } from "@/lib/checkoutProducts";
 import { sessionBadge, completedSessions, projectsToContinue, inactiveClients } from "@/lib/projectSessions";
+import { anamnesisProfile, sendAnamnesisWhatsApp, kindLabel } from "@/lib/anamnese";
 import html2pdf from "html2pdf.js";
 
 interface Client {
@@ -325,32 +326,11 @@ const Clients = () => {
   const fetchClientAnamnesis = async (clientId: string) => {
     try {
       setLoadingAnamnesis(true);
-      const { data, error } = await supabase.from('anamnesis').select('*').eq('client_id', clientId).single();
-      
-      if (data && !error) {
-        const answers = data.answers || {};
-        setClientAnamnesis({
-          medical_history: {
-            diabetes: answers.diabetes,
-            hepatitis: answers.hepatitis,
-            pregnancy: answers.pregnancy,
-            bleeding_disorders: answers.bleeding_disorders,
-            keloids: answers.keloids,
-          },
-          birth_date: answers.birth_date,
-          discovery_source: data.discovery_source,
-          allergies: answers.allergies,
-          medications: answers.medications,
-          emergency_contact: answers.emergency_contact,
-          has_contract_signed: true,
-          signed_at: data.created_at,
-          client_ip: answers.client_ip
-        });
-      } else {
-        setClientAnamnesis(null);
-      }
+      const profile = await anamnesisProfile(clientId);
+      setClientAnamnesis(profile);
     } catch (error) {
       console.error('Error fetching anamnesis:', error);
+      setClientAnamnesis(null);
     } finally {
       setLoadingAnamnesis(false);
     }
@@ -1474,6 +1454,28 @@ const Clients = () => {
                     clientId={selectedClient.id}
                     clientName={selectedClient.name}
                   />
+
+                  <div className="bg-card rounded-xl border shadow-sm p-4 sm:p-6 text-foreground space-y-3">
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <h3 className="font-bold text-base flex items-center gap-2"><ClipboardList className="h-4 w-4 text-primary" />Anamnese digital</h3>
+                      <span className={`text-xs font-bold px-2.5 py-1 rounded-full border ${clientAnamnesis?.status?.due ? "bg-amber-500/10 text-amber-700 border-amber-500/30" : "bg-emerald-500/10 text-emerald-700 border-emerald-500/30"}`}>
+                        {loadingAnamnesis ? "Carregando..." : clientAnamnesis?.status?.due ? `Pendente: ${kindLabel(clientAnamnesis.status.required_kind)}` : "Em dia"}
+                      </span>
+                    </div>
+                    <p className="text-sm text-muted-foreground">
+                      {clientAnamnesis?.status?.reason || "Ficha completa na primeira vez/novo projeto; atualizacao 90 dias-6 meses; confirmacao rapida a cada sessao."}
+                      {clientAnamnesis?.status?.last_submission_at ? ` Ultima: ${new Date(clientAnamnesis.status.last_submission_at).toLocaleString("pt-BR")} (${clientAnamnesis.status.versions} versao/oes).` : ""}
+                    </p>
+                    {clientAnamnesis?.restricted && <p className="text-xs text-muted-foreground">Detalhes de saude restritos ao Luiz. Para o Gabriel: apenas status e envio do link.</p>}
+                    <Button type="button" variant="outline" size="sm" onClick={async () => {
+                      try {
+                        await sendAnamnesisWhatsApp({ clientId: selectedClient.id, clientName: selectedClient.name, phone: selectedClient.phone });
+                        toast.success("Link unico de anamnese gerado e aberto no WhatsApp.");
+                      } catch (e: any) { toast.error(e.message || "Erro ao gerar link."); }
+                    }}>
+                      <MessageCircle className="mr-2 h-4 w-4" />Enviar link unico no WhatsApp
+                    </Button>
+                  </div>
 
                   {/* Card de Permuta (Troca de Serviços) */}
                   <div className="bg-card rounded-xl border shadow-sm p-4 sm:p-6 text-foreground space-y-4">

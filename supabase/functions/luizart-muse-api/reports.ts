@@ -43,6 +43,10 @@ export interface FinancialRow {
 
 export interface AnamnesisRow {
   client_id: string | null;
+  kind?: string | null;
+  created_at?: string | null;
+  journey_id?: string | null;
+  appointment_id?: string | null;
 }
 
 export interface InventoryItemRow {
@@ -372,15 +376,34 @@ export function buildScheduleOverview(
   }
   const avgMinutes = durationCount > 0 ? Math.round(totalMinutesAllTime / durationCount) : 0;
 
-  const anamnesisClientIds = new Set(
-    dataset.anamnesis.map((a) => a.client_id).filter((id): id is string => Boolean(id))
-  );
-  const pendingAnamnesisClientIds = new Set<string>();
+  const clientNameById = new Map(dataset.clients.map((c) => [c.id, c.name]));
+  const pendingAnamnesis: Array<{ first_name: string; date: string; required_kind: string; reason: string }> = [];
+  const seenPending = new Set<string>();
   for (const appt of dataset.appointments) {
     const d = normalizeDateToIso(appt.date);
-    if (!d || appt.status === "Cancelado" || appt.status === "Oferecido" || !appt.client_id) continue;
-    if (d >= dates.today && d <= nextDaysEnd && !anamnesisClientIds.has(appt.client_id)) {
-      pendingAnamnesisClientIds.add(appt.client_id);
+    if (!d || appt.status === "Cancelado" || appt.status === "Oferecido" || appt.status === "Para Remarcar" || !appt.client_id) continue;
+    if (d < dates.today || d > nextDaysEnd || seenPending.has(appt.client_id)) continue;
+    const subs = dataset.anamnesis.filter((a) => a.client_id === appt.client_id)
+      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    const lastFull = subs.find((a) => a.kind === "full" || !a.kind);
+    const lastRelevant = subs.find((a) => a.kind === "full" || a.kind === "intermediate" || !a.kind);
+    let requiredKind: string | null = null;
+    let reason = "";
+    if (!lastFull) { requiredKind = "full"; reason = "primeira ficha completa"; }
+    else {
+      const days = lastRelevant?.created_at ? Math.floor((Date.now() - +new Date(lastRelevant.created_at)) / 86400000) : 999;
+      if (days > 180) { requiredKind = "full"; reason = "retorno apos mais de 6 meses"; }
+      else if (days >= 90) { requiredKind = "intermediate"; reason = "pausa de 90 dias a 6 meses"; }
+      else if (!subs.some((a) => a.kind === "quick" && a.appointment_id === appt.id)) {
+        requiredKind = "quick"; reason = "confirmacao rapida da sessao";
+      }
+    }
+    if (requiredKind) {
+      seenPending.add(appt.client_id);
+      pendingAnamnesis.push({
+        first_name: String(clientNameById.get(appt.client_id) || "Cliente").split(/\s+/)[0],
+        date: d, required_kind: requiredKind, reason,
+      });
     }
   }
 
@@ -401,7 +424,8 @@ export function buildScheduleOverview(
     },
     upcoming_window_days: horizonDays,
     upcoming_by_day: upcomingByDay,
-    pending_anamnesis_next_window_count: pendingAnamnesisClientIds.size,
+    pending_anamnesis_next_window_count: pendingAnamnesis.length,
+    pending_anamnesis_next_window: pendingAnamnesis,
     month_summary: {
       month: dates.month,
       total_active_appointments: monthActive.length,
@@ -765,7 +789,7 @@ export function buildHumanSummaryPtBr(briefing: {
 
   if (briefing.agenda.pending_anamnesis_next_window_count > 0) {
     lines.push(
-      `• Alerta Anamnese: ${briefing.agenda.pending_anamnesis_next_window_count} cliente(s) dos próximos 7 dias ainda sem ficha preenchida.`
+      `• Alerta Anamnese (so status, sem dados de saude): ${briefing.agenda.pending_anamnesis_next_window.map((a: any) => `${a.first_name} ${a.date} ${a.required_kind}`).join("; ")}.`
     );
   }
 
@@ -818,7 +842,7 @@ export async function fetchStudioDataset(
     supabaseAdmin
       .from("financial_transactions")
       .select("id, value, date, type, status, category, is_deductible"),
-    supabaseAdmin.from("anamnesis").select("client_id"),
+    supabaseAdmin.from("anamnesis_submissions").select("client_id, kind, created_at, journey_id, appointment_id"),
     supabaseAdmin
       .from("inventory_items")
       .select("id, name, category, unit, quantity, min_quantity, unit_cost, expiration_date, is_sellable, sale_price"),

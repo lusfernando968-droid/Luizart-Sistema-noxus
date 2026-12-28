@@ -4,6 +4,8 @@ import { List, ClipboardList, Activity, Info, Phone, AlertCircle, CheckCircle, Z
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
 import { sessionRange, rangeLabel } from "@/lib/projectSessions";
+import { anamnesisDocument, kindLabel, sendAnamnesisWhatsApp } from "@/lib/anamnese";
+import { toast } from "sonner";
 
 interface JourneyDetailsModalProps {
   open: boolean;
@@ -94,78 +96,68 @@ export function JourneyDetailsModal({ open, onOpenChange, journey, client, anamn
             {/* Ficha de Anamnese */}
             <div className="space-y-3 pb-6">
               <h4 className="text-sm font-bold text-foreground flex items-center gap-2">
-                <ClipboardList className="w-4 h-4 text-primary" />
-                Ficha de Anamnese
+                <ClipboardList className="w-4 h-4 text-primary" /> Ficha de Anamnese
               </h4>
-              
-              {!anamnesis ? (
-                <div className="bg-muted/10 border-2 border-dashed rounded-xl p-6 text-center text-muted-foreground">
-                  <AlertCircle className="w-6 h-6 mx-auto mb-2 opacity-50" />
-                  <p className="text-sm font-medium">Anamnese não preenchida</p>
-                  <p className="text-xs">O cliente ainda não enviou a ficha.</p>
+              {!anamnesis?.status?.filled && !anamnesis?.current ? (
+                <div className="bg-muted/10 border-2 border-dashed rounded-xl p-6 text-center text-muted-foreground space-y-3">
+                  <AlertCircle className="w-6 h-6 mx-auto opacity-50" />
+                  <p className="text-sm font-medium">Pendente: {kindLabel(anamnesis?.status?.required_kind)}</p>
+                  <p className="text-xs">{anamnesis?.status?.reason || "Cliente ainda nao enviou a ficha."}</p>
+                  <Button size="sm" variant="outline" onClick={async () => {
+                    try { await sendAnamnesisWhatsApp({ clientId: client.id, clientName: client.name, phone: client.phone, journeyId: journey.id, projectLabel: playbookData.projectSummary, projectLocation: playbookData.tattooLocation }); }
+                    catch (e: any) { toast.error(e.message || "Erro ao gerar link."); }
+                  }}>Enviar link unico</Button>
                 </div>
-              ) : (
+              ) : anamnesis.restricted ? (
+                <div className="bg-card border rounded-xl p-4 space-y-2">
+                  <p className="text-sm font-bold">{anamnesis.status?.due ? `Pendente: ${kindLabel(anamnesis.status.required_kind)}` : "Anamnese em dia"}</p>
+                  <p className="text-xs text-muted-foreground">{anamnesis.status?.reason}. Detalhes de saude restritos ao Luiz; Gabriel ve apenas status/contato.</p>
+                  <Button size="sm" variant="outline" onClick={async () => {
+                    try { await sendAnamnesisWhatsApp({ clientId: client.id, clientName: client.name, phone: client.phone, journeyId: journey.id, projectLabel: playbookData.projectSummary, projectLocation: playbookData.tattooLocation }); }
+                    catch (e: any) { toast.error(e.message || "Erro ao gerar link."); }
+                  }}>Enviar link unico</Button>
+                </div>
+              ) : (() => {
+                const a = anamnesis.current?.answers || {};
+                const conditions = Array.isArray(a.conditions) ? a.conditions : [];
+                return (
                 <div className="bg-card border rounded-xl overflow-hidden shadow-sm">
-                  <div className="p-4 bg-primary/5 border-b">
-                    <p className="text-xs text-primary font-bold flex items-center gap-1.5">
-                      <Activity className="w-4 h-4" />
-                      Histórico Médico e Saúde
-                    </p>
+                  <div className="p-4 bg-primary/5 border-b flex items-center justify-between gap-2 flex-wrap">
+                    <p className="text-xs text-primary font-bold flex items-center gap-1.5"><Activity className="w-4 h-4" />Saude (restrito ao Luiz)</p>
+                    <span className="text-[11px] font-bold">{anamnesis.status?.due ? `Pendente: ${kindLabel(anamnesis.status.required_kind)}` : "Em dia"}</span>
                   </div>
-                  <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <p className="text-[10px] text-muted-foreground font-semibold uppercase">Data de Nascimento</p>
-                      <p className="text-sm font-medium text-foreground">{anamnesis.birth_date || 'Não informado'}</p>
+                  <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                    <div><p className="text-[10px] text-muted-foreground font-semibold uppercase">Nascimento / CPF</p><p>{a.birth_date || "-"} · {a.cpf ? `***.${String(a.cpf).slice(3,6)}.${String(a.cpf).slice(6,9)}-**` : "-"}</p></div>
+                    <div><p className="text-[10px] text-muted-foreground font-semibold uppercase">Emergencia</p><p className="flex items-center gap-1"><Phone className="w-3 h-3" />{a.emergency_name || "-"} {a.emergency_phone || ""}</p></div>
+                    <div className="sm:col-span-2"><p className="text-[10px] text-muted-foreground font-semibold uppercase">Condicoes</p><p>{conditions.length ? conditions.join(", ") : "Nenhuma marcada"}</p></div>
+                    <div className="sm:col-span-2"><p className="text-[10px] text-muted-foreground font-semibold uppercase">Alergias</p><p className="p-2 bg-muted/30 rounded-lg">{a.has_allergies ? a.allergies : "Nao"}</p></div>
+                    <div className="sm:col-span-2"><p className="text-[10px] text-muted-foreground font-semibold uppercase">Medicamentos</p><p className="p-2 bg-muted/30 rounded-lg">{a.uses_medication ? a.medications : "Nao"}</p></div>
+                    {(a.other_health || a.changes_detail) && <div className="sm:col-span-2"><p className="text-[10px] text-muted-foreground font-semibold uppercase">Observacoes/mudancas</p><p className="p-2 bg-muted/30 rounded-lg whitespace-pre-wrap">{a.changes_detail || a.other_health}</p></div>}
+                    <div className="sm:col-span-2 rounded-xl border border-primary/20 bg-primary/10 p-3">
+                      <p className="text-xs font-bold text-primary flex items-center gap-1.5"><CheckCircle className="w-3.5 h-3.5" />Termo assinado · {a.terms_version || "versao antiga"}</p>
+                      <p className="text-[11px] mt-1">{a.signed_at ? new Date(a.signed_at).toLocaleString("pt-BR") : ""}</p>
+                      {a.content_hash && <p className="text-[10px] break-all mt-1">Hash SHA-256: {a.content_hash}</p>}
                     </div>
-                    <div>
-                      <p className="text-[10px] text-muted-foreground font-semibold uppercase">Contato de Emergência</p>
-                      <p className="text-sm font-medium text-foreground flex items-center gap-1">
-                        <Phone className="w-3 h-3 text-muted-foreground" />
-                        {anamnesis.emergency_contact || 'Não informado'}
-                      </p>
+                    <div className="sm:col-span-2 space-y-2">
+                      <p className="text-[10px] text-muted-foreground font-semibold uppercase">Historico imutavel de versoes</p>
+                      {(anamnesis.versions || []).map((v: any) => (
+                        <div key={v.id} className="flex items-center justify-between gap-2 rounded-lg border p-2 text-xs">
+                          <span>v{v.version_number} · {kindLabel(v.kind)} · {new Date(v.created_at).toLocaleString("pt-BR")}</span>
+                          {v.pdf_path && <Button size="sm" variant="outline" onClick={async () => {
+                            try { const doc = await anamnesisDocument(v.id); window.open(doc.url, "_blank", "noopener,noreferrer"); }
+                            catch (e: any) { toast.error(e.message || "Erro ao abrir PDF."); }
+                          }}>PDF</Button>}
+                        </div>
+                      ))}
+                      <Button size="sm" variant="outline" onClick={async () => {
+                        try { await sendAnamnesisWhatsApp({ clientId: client.id, clientName: client.name, phone: client.phone, journeyId: journey.id, projectLabel: playbookData.projectSummary, projectLocation: playbookData.tattooLocation }); }
+                        catch (e: any) { toast.error(e.message || "Erro ao gerar link."); }
+                      }}>Enviar novo link (adendo/atualizacao)</Button>
                     </div>
-                    
-                    <div className="col-span-1 sm:col-span-2 pt-2 border-t">
-                      <p className="text-[10px] text-muted-foreground font-semibold uppercase mb-2">Condições Médicas</p>
-                      <div className="flex flex-wrap gap-2">
-                        {anamnesis.medical_history?.diabetes && <span className="text-[11px] px-2 py-1 bg-red-500/10 text-red-600 rounded-md font-medium border border-red-500/20">Diabetes</span>}
-                        {anamnesis.medical_history?.hepatitis && <span className="text-[11px] px-2 py-1 bg-red-500/10 text-red-600 rounded-md font-medium border border-red-500/20">Hepatite</span>}
-                        {anamnesis.medical_history?.pregnancy && <span className="text-[11px] px-2 py-1 bg-purple-500/10 text-purple-600 rounded-md font-medium border border-purple-500/20">Gravidez/Lactação</span>}
-                        {anamnesis.medical_history?.bleeding_disorders && <span className="text-[11px] px-2 py-1 bg-orange-500/10 text-orange-600 rounded-md font-medium border border-orange-500/20">Dist. Hemorrágicos</span>}
-                        {anamnesis.medical_history?.keloids && <span className="text-[11px] px-2 py-1 bg-yellow-500/10 text-yellow-600 rounded-md font-medium border border-yellow-500/20">Propensão a Queloide</span>}
-                        
-                        {!anamnesis.medical_history?.diabetes && !anamnesis.medical_history?.hepatitis && !anamnesis.medical_history?.pregnancy && !anamnesis.medical_history?.bleeding_disorders && !anamnesis.medical_history?.keloids && (
-                          <span className="text-[11px] px-2 py-1 bg-primary/10 text-primary rounded-md font-medium border border-primary/20">Nenhuma condição reportada</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="col-span-1 sm:col-span-2">
-                      <p className="text-[10px] text-muted-foreground font-semibold uppercase mb-1">Alergias</p>
-                      <p className="text-sm font-medium text-foreground p-2 bg-muted/30 rounded-lg">{anamnesis.allergies || 'Nenhuma alergia informada'}</p>
-                    </div>
-
-                    <div className="col-span-1 sm:col-span-2">
-                      <p className="text-[10px] text-muted-foreground font-semibold uppercase mb-1">Medicamentos em Uso</p>
-                      <p className="text-sm font-medium text-foreground p-2 bg-muted/30 rounded-lg">{anamnesis.medications || 'Nenhum medicamento informado'}</p>
-                    </div>
-
-                    {anamnesis.has_contract_signed && (
-                      <div className="col-span-1 sm:col-span-2 mt-2 p-3 bg-primary/10 border border-primary/20 rounded-xl">
-                        <p className="text-xs font-bold text-primary flex items-center gap-1.5">
-                          <CheckCircle className="w-3.5 h-3.5" />
-                          Termo de Responsabilidade Assinado
-                        </p>
-                        <p className="text-[10px] text-primary/80 mt-1">
-                          Assinado em {new Date(anamnesis.signed_at).toLocaleString()} (IP: {anamnesis.client_ip})
-                        </p>
-                      </div>
-                    )}
                   </div>
-                </div>
-              )}
+                </div>);
+              })()}
             </div>
-            
           </div>
         </ScrollArea>
       </DialogContent>

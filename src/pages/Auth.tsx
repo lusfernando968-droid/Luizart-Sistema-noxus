@@ -6,7 +6,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Key, ArrowRight } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useToast } from "@/components/ui/use-toast";
-import { supabase } from "@/lib/supabase";
+import { secureLogin } from "@/lib/noxusSecure";
 
 const Auth = () => {
     const navigate = useNavigate();
@@ -44,16 +44,7 @@ const Auth = () => {
 
         setLoading(true);
         try {
-            const { data: user, error } = await supabase
-                .from('team')
-                .select('*')
-                .eq('accessCode', accessCode.trim().toUpperCase())
-                .eq('isActive', true)
-                .single();
-
-            if (error || !user) {
-                throw new Error("Código inválido ou acesso desativado.");
-            }
+            const { user } = await secureLogin(accessCode.trim().toUpperCase());
 
             localStorage.setItem("noxus_token", `token-${user.id}`);
             localStorage.setItem("noxus_user", JSON.stringify(user));

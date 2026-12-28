@@ -48,6 +48,7 @@ import {
   redeemClientCredit,
 } from "@/lib/clientCredits";
 import { createCardReceivables, todayISO } from "@/lib/cardReceivables";
+import { anamnesisStatuses, kindLabel } from "@/lib/anamnese";
 import { CardCheckoutFields, defaultCardCheckoutData } from "@/components/financial/CardCheckoutFields";
 import {
   AreaChart,
@@ -144,7 +145,10 @@ const Index = () => {
       const { data: appts } = await supabase.from('appointments').select('*, client:clientes(id, name, phone, is_barter, barter_description, barter_balance, barter_history)');
       const { data: fins } = await supabase.from('financial_transactions').select('*');
       const { data: clients } = await supabase.from('clientes').select('*');
-      const { data: anamnesis } = await supabase.from('anamnesis').select('*');
+      const upcomingClientIds = [...new Set((appts || []).filter((a: any) => a.date >= today && a.date <= new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0] && !['Cancelado','Para Remarcar','Oferecido'].includes(a.status)).map((a: any) => a.client_id || a.client?.id).filter(Boolean))];
+      const anamnesisResult = upcomingClientIds.length ? await anamnesisStatuses(upcomingClientIds).catch(() => ({ statuses: [], total_filled: 0 })) : { statuses: [], total_filled: 0 };
+      const anamnesisStatusByClient = new Map(anamnesisResult.statuses.map((st: any) => [st.client_id, st]));
+      setPendingAnamnesisAlerts((appts || []).filter((a: any) => upcomingClientIds.includes(a.client_id || a.client?.id)).map((a: any) => ({ client_id: a.client_id || a.client?.id, name: a.client?.name || 'Cliente', date: a.date, status: anamnesisStatusByClient.get(a.client_id || a.client?.id) })).filter((a: any) => a.status?.due));
 
       const todayAppts = (appts || []).filter(a => a.date === today);
       const tomorrowAppts = (appts || []).filter(a => a.date === tomorrow);
@@ -206,7 +210,7 @@ const Index = () => {
         totalTime: formatTime(totalMinutes),
         totalAppointments: scheduledBlocks.length.toString(),
         pendingReceivables: `R$ ${pending.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
-        anamnesisCompleted: (anamnesis || []).length.toString(),
+        anamnesisCompleted: anamnesisResult.total_filled.toString(),
         topDiscoverySource: "Instagram",
       });
 
@@ -649,7 +653,7 @@ const Index = () => {
             <AlertCircle className="h-5 w-5 text-warning shrink-0 mt-0.5" />
             <div>
               <h3 className="text-sm font-semibold text-foreground">Anamneses Pendentes ({pendingAnamnesisAlerts.length})</h3>
-              <p className="text-sm text-muted-foreground">Clientes com sessão nos próximos 7 dias sem ficha preenchida.</p>
+              <p className="text-sm text-muted-foreground">Clientes com sessão nos próximos 7 dias com ficha completa, atualização ou confirmação rápida pendente (só status).</p>
             </div>
           </div>
           <div className="flex flex-col gap-2">
@@ -657,7 +661,7 @@ const Index = () => {
               <div key={i} className="flex items-center justify-between gap-2 text-sm bg-background p-2 rounded-lg border shadow-sm">
                 <div className="min-w-0">
                   <span className="font-medium text-foreground truncate block">{alert.name}</span>
-                  <span className="text-xs text-muted-foreground">Dia {alert.date}</span>
+                  <span className="text-xs text-muted-foreground">Dia {alert.date} · {kindLabel(alert.status?.required_kind)} · {alert.status?.reason}</span>
                 </div>
                 <Link to={`/clientes?id=${alert.client_id}`} className="text-xs text-primary font-medium hover:underline shrink-0">
                   Ver Perfil

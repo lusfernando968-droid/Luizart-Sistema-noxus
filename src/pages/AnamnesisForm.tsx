@@ -1,351 +1,277 @@
-import { supabase } from "@/lib/supabase";
-import { useState, useEffect } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ArrowLeft, CheckCircle2, AlertCircle, ShieldCheck, Building2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, Eraser, MapPin, ShieldCheck } from "lucide-react";
+import { anamnesisContext, submitAnamnesis, kindLabel, type AnamnesisKind } from "@/lib/anamnese";
+
+const CONDITIONS = [
+  ["diabetes", "Diabetes"], ["hepatitis_hiv", "Hepatite/HIV ou doenca transmissivel pelo sangue"],
+  ["immunosuppression", "Imunidade baixa / tratamento que baixa imunidade"], ["epilepsy", "Epilepsia/convulsoes"],
+  ["heart", "Problema cardiaco"], ["hypertension", "Pressao alta"], ["asthma", "Asma"],
+  ["bleeding", "Problema de coagulacao/sangramento"], ["keloid", "Queloide/cicatrizacao anormal"],
+  ["skin_disease", "Doenca de pele no local"], ["pregnancy", "Gestante ou lactante"],
+  ["cancer_treatment", "Tratamento oncologico"], ["isotretinoin", "Uso recente de isotretinoina (Roacutan)"],
+  ["anticoagulant", "Uso de anticoagulante"], ["recent_surgery", "Cirurgia/procedimento recente"],
+] as const;
+
+const QUICK = [
+  ["changed_medication", "Comecou, parou ou trocou algum remedio?"],
+  ["changed_illness", "Teve doenca, infeccao, febre ou novo diagnostico?"],
+  ["changed_allergy", "Descobriu alguma alergia nova?"],
+  ["pregnancy", "Esta gestante ou amamentando?"],
+  ["alcohol_24h", "Bebeu alcool ou usou droga recreativa nas ultimas 24h?"],
+  ["skin_injury", "A pele do local esta lesionada, queimada, irritada ou muito bronzeada?"],
+  ["previous_reaction", "Teve reacao na tatuagem/cicatrizacao anterior?"],
+] as const;
+
+function SignaturePad({ onChange }: { onChange: (v: string) => void }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const drawing = useRef(false);
+  const last = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    const canvas = ref.current; if (!canvas) return;
+    const ratio = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = Math.max(600, Math.floor(rect.width * ratio));
+    canvas.height = Math.floor(180 * ratio);
+    const ctx = canvas.getContext("2d"); if (!ctx) return;
+    ctx.scale(ratio, ratio); ctx.lineWidth = 2.4; ctx.lineCap = "round"; ctx.strokeStyle = "#111827";
+  }, []);
+  const point = (e: React.PointerEvent) => {
+    const rect = ref.current!.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+  const start = (e: React.PointerEvent) => {
+    drawing.current = true; last.current = point(e);
+    ref.current?.setPointerCapture(e.pointerId);
+  };
+  const move = (e: React.PointerEvent) => {
+    if (!drawing.current || !last.current) return;
+    const p = point(e); const ctx = ref.current?.getContext("2d"); if (!ctx) return;
+    ctx.beginPath(); ctx.moveTo(last.current.x, last.current.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+    last.current = p;
+  };
+  const end = () => {
+    drawing.current = false; last.current = null;
+    if (ref.current) onChange(ref.current.toDataURL("image/png"));
+  };
+  const clear = () => {
+    const canvas = ref.current; const ctx = canvas?.getContext("2d");
+    if (canvas && ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    onChange("");
+  };
+  return (
+    <div className="space-y-2">
+      <canvas ref={ref} onPointerDown={start} onPointerMove={move} onPointerUp={end} onPointerCancel={end}
+        className="h-[180px] w-full touch-none rounded-xl border-2 border-dashed border-border bg-white" aria-label="Quadro de assinatura" />
+      <Button type="button" variant="outline" size="sm" onClick={clear}><Eraser className="mr-2 h-4 w-4" />Limpar assinatura</Button>
+    </div>
+  );
+}
+
+const YesNo = ({ label, value, onChange }: { label: string; value: boolean | null; onChange: (v: boolean) => void }) => (
+  <div className="flex items-center justify-between gap-3 rounded-xl border p-3">
+    <span className="text-sm font-medium">{label}</span>
+    <div className="flex shrink-0 gap-2">
+      {[true, false].map((v) => (
+        <Button key={String(v)} type="button" size="sm" variant={value === v ? "default" : "outline"}
+          className="min-w-14" onClick={() => onChange(v)}>{v ? "Sim" : "Nao"}</Button>
+      ))}
+    </div>
+  </div>
+);
 
 export default function AnamnesisForm() {
-    const { clientId } = useParams();
-    const navigate = useNavigate();
-    const [loading, setLoading] = useState(true);
-    const [submitting, setSubmitting] = useState(false);
-    const [success, setSuccess] = useState(false);
-    const [errorMsg, setErrorMsg] = useState("");
+  const { token } = useParams();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [context, setContext] = useState<any>(null);
+  const [success, setSuccess] = useState<any>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [geo, setGeo] = useState<any>(null);
+  const [geoMsg, setGeoMsg] = useState("");
+  const [form, setForm] = useState<any>({
+    full_name: "", whatsapp: "", instagram: "", birth_date: "", cpf: "", signed_name: "",
+    discovery_source: "", emergency_name: "", emergency_phone: "", conditions: [] as string[],
+    conditions_reviewed: false, has_allergies: null, allergies: "", uses_medication: null,
+    medications: "", other_health: "", anesthetic_cream: false, recent_procedures: "",
+    changed_medication: null, changed_illness: null, changed_allergy: null, pregnancy: null,
+    alcohol_24h: null, skin_injury: null, previous_reaction: null, changes_detail: "",
+    accept_truth: false, accept_risks: false, accept_privacy: false, accept_image: null,
+    guardian_name: "", guardian_cpf: "", guardian_consent: false, signature_data_url: "",
+    project_label: "", project_location: "",
+  });
+  const set = (key: string, value: unknown) => setForm((p: any) => ({ ...p, [key]: value }));
+  const kind: AnamnesisKind = context?.required_kind || "full";
+  const age = form.birth_date ? Math.floor((Date.now() - +new Date(`${form.birth_date}T12:00:00`)) / 31557600000) : null;
 
-    const [clientData, setClientData] = useState<any>(null);
-    const [studioPhone, setStudioPhone] = useState("5511999999999");
+  useEffect(() => {
+    if (!token) { setError("Solicite ao estudio seu link unico de anamnese."); setLoading(false); return; }
+    anamnesisContext(token).then((ctx) => {
+      setContext(ctx);
+      setForm((p: any) => ({ ...p, project_label: ctx.project_label || "", project_location: ctx.project_location || "" }));
+    }).catch((e) => setError(e.message)).finally(() => setLoading(false));
+  }, [token]);
 
-    const [formData, setFormData] = useState({
-        birth_date: "",
-        discovery_source: "",
-        diabetes: false,
-        hepatitis: false,
-        pregnancy: false,
-        bleeding_disorders: false,
-        keloids: false,
-        allergies: "",
-        medications: "",
-        emergency_contact: "",
-        agreed_to_terms: false,
-        client_ip: ""
-    });
+  const shareGeo = () => {
+    if (!navigator.geolocation) { setGeoMsg("Localizacao nao disponivel neste aparelho."); return; }
+    navigator.geolocation.getCurrentPosition((pos) => {
+      setGeo({ latitude: pos.coords.latitude, longitude: pos.coords.longitude, accuracy_m: pos.coords.accuracy });
+      setGeoMsg("Localizacao aproximada anexada (coordenadas arredondadas no servidor).");
+    }, () => setGeoMsg("Sem problema: localizacao nao compartilhada."), { enableHighAccuracy: false, timeout: 8000 });
+  };
 
-    useEffect(() => {
-        // Capturar o IP do cliente assim que a tela abre
-        fetch('https://api.ipify.org?format=json')
-            .then(response => response.json())
-            .then(data => {
-                setFormData(prev => ({ ...prev, client_ip: data.ip }));
-            })
-            .catch(err => console.log("Erro ao capturar IP:", err));
-    }, []);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault(); if (!token) return;
+    setSubmitting(true); setError("");
+    try {
+      const result = await submitAnamnesis(token, form, {
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        language: navigator.language,
+        device: { platform: navigator.platform, screen: `${window.screen.width}x${window.screen.height}`, touch: navigator.maxTouchPoints > 0 },
+        geo_consent: Boolean(geo), geo_approx: geo,
+      });
+      setSuccess(result);
+      window.scrollTo({ top: 0 });
+    } catch (err: any) { setError(err.message || "Erro ao enviar."); }
+    finally { setSubmitting(false); }
+  };
 
-    useEffect(() => {
-        const fetchClient = async () => {
-            if (!clientId) return;
+  if (loading) return <div className="flex min-h-[100dvh] items-center justify-center bg-background"><div className="h-12 w-12 animate-spin rounded-full border-b-2 border-t-2 border-primary" /></div>;
+  if (!context && error) return (
+    <div className="flex min-h-[100dvh] items-center justify-center bg-background p-4 text-foreground">
+      <div className="w-full max-w-md space-y-3 rounded-2xl border bg-card p-8 text-center shadow-xl">
+        <AlertCircle className="mx-auto h-14 w-14 text-destructive" /><h1 className="text-xl font-bold">{error}</h1>
+        <p className="text-sm text-muted-foreground">Links antigos por cliente nao valem mais: agora cada ficha usa link unico, com expiracao e uso unico.</p>
+      </div>
+    </div>
+  );
+  if (success) return (
+    <div className="flex min-h-[100dvh] items-center justify-center bg-background p-4 text-foreground">
+      <div className="w-full max-w-md space-y-4 rounded-2xl border bg-card p-8 text-center shadow-xl">
+        <CheckCircle2 className="mx-auto h-16 w-16 text-primary" />
+        <h1 className="text-2xl font-bold">Ficha enviada!</h1>
+        <p className="text-sm text-muted-foreground">Seu perfil foi atualizado sem duplicar cadastro. O registro ficou salvo como versao {success.version}, com assinatura, data/hora e hash de integridade.</p>
+        <p className="break-all rounded-xl bg-muted p-3 text-[11px]">Hash: {success.content_hash}</p>
+        <p className="text-xs text-muted-foreground">Avise o estudio no WhatsApp que concluiu. Ate a sessao!</p>
+      </div>
+    </div>
+  );
 
-            try {
-                // Check if client exists
-                const { data: clientData, error: clientError } = await supabase.from('clientes').select('*').eq('id', clientId).single();
-                
-                if (clientError || !clientData) {
-                    setErrorMsg("Cliente não encontrado ou link inválido.");
-                    return;
-                }
+  return (
+    <main className="min-h-[100dvh] bg-background px-3 py-6 text-foreground sm:px-6 sm:py-10">
+      <div className="mx-auto max-w-2xl space-y-5">
+        <header className="space-y-2 text-center">
+          <h1 className="text-2xl font-bold sm:text-3xl">Anamnese e Termo</h1>
+          <p className="text-sm text-muted-foreground">{context.first_name ? `Ola, ${context.first_name}. ` : ""}{kindLabel(kind)} · {context.reason}</p>
+          <p className="mx-auto flex max-w-xl items-start justify-center gap-2 text-xs text-muted-foreground">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            Saude e dado sensivel: detalhes ficam restritos ao Luiz. O Gabriel ve apenas se a ficha esta pendente ou concluida.
+          </p>
+        </header>
 
-                // Check if anamnesis exists
-                const { data: anamnesisData } = await supabase.from('anamnesis').select('*').eq('client_id', clientId).single();
+        <form onSubmit={submit} className="space-y-8 rounded-2xl border bg-card p-4 shadow-xl sm:p-8">
+          {error && <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm font-medium text-destructive">{error}</div>}
 
-                if (anamnesisData) {
-                    setSuccess(true);
-                    setLoading(false);
-                    return;
-                }
-
-                setClientData(clientData);
-            } catch (err) {
-                console.error("Error fetching client:", err);
-                setErrorMsg("Erro ao carregar os dados.");
-            } finally {
-                setLoading(false);
-            }
-        };
-
-        fetchClient();
-    }, [clientId]);
-
-    const handleCheckboxChange = (field: keyof typeof formData) => {
-        setFormData(prev => ({
-            ...prev,
-            [field]: !prev[field]
-        }));
-    };
-
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-
-        if (!formData.agreed_to_terms) {
-            alert("Você precisa ler e concordar com os termos de serviço para continuar.");
-            return;
-        }
-
-        if (!formData.birth_date || !formData.discovery_source) {
-            alert("Por favor, preencha sua data de nascimento e nos conte como conheceu nosso trabalho.");
-            return;
-        }
-
-        try {
-            setSubmitting(true);
-
-            const { error: insertError } = await supabase.from('anamnesis').insert([{
-                client_id: clientId,
-                discovery_source: formData.discovery_source,
-                answers: formData
-            }]);
-
-            if (insertError) {
-                console.error("Insert Error:", insertError);
-                alert("Erro ao salvar sua ficha. Tente novamente.");
-                return;
-            }
-
-            setSuccess(true);
-        } catch (err) {
-            console.error("Submit error:", err);
-            alert("Erro inesperado ao enviar.");
-        } finally {
-            setSubmitting(false);
-        }
-    };
-
-    if (loading) {
-        return (
-            <div className="min-h-screen flex items-center justify-center bg-background text-foreground">
-                <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-primary"></div>
+          <section className="space-y-4">
+            <h2 className="border-b pb-2 text-lg font-bold">1. Seus dados</h2>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2 sm:col-span-2"><Label>Nome completo *</Label><Input required autoComplete="name" value={form.full_name} onChange={(e) => set("full_name", e.target.value)} /></div>
+              <div className="space-y-2"><Label>WhatsApp com DDD *</Label><Input required inputMode="tel" autoComplete="tel" placeholder="(14) 99999-9999" value={form.whatsapp} onChange={(e) => set("whatsapp", e.target.value)} /></div>
+              <div className="space-y-2"><Label>Instagram</Label><Input placeholder="@seuusuario" value={form.instagram} onChange={(e) => set("instagram", e.target.value)} /></div>
+              <div className="space-y-2"><Label>Data de nascimento *</Label><Input required type="date" value={form.birth_date} onChange={(e) => set("birth_date", e.target.value)} /></div>
+              <div className="space-y-2"><Label>CPF *</Label><Input required inputMode="numeric" placeholder="000.000.000-00" value={form.cpf} onChange={(e) => set("cpf", e.target.value)} /></div>
+              <div className="space-y-2"><Label>Projeto</Label><Input placeholder="Ex.: fechamento de braco" value={form.project_label} onChange={(e) => set("project_label", e.target.value)} /></div>
+              <div className="space-y-2"><Label>Local do corpo</Label><Input placeholder="Ex.: antebraco esquerdo" value={form.project_location} onChange={(e) => set("project_location", e.target.value)} /></div>
+              {kind === "full" && <div className="space-y-2 sm:col-span-2"><Label>Como conheceu meu trabalho?</Label><Input value={form.discovery_source} onChange={(e) => set("discovery_source", e.target.value)} /></div>}
             </div>
-        );
-    }
+            {age !== null && age < 18 && (
+              <div className="space-y-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4">
+                <p className="text-sm font-bold">Menor de 18 anos: responsavel legal obrigatorio</p>
+                <Input placeholder="Nome completo do responsavel" value={form.guardian_name} onChange={(e) => set("guardian_name", e.target.value)} />
+                <Input inputMode="numeric" placeholder="CPF do responsavel" value={form.guardian_cpf} onChange={(e) => set("guardian_cpf", e.target.value)} />
+                <label className="flex gap-3 text-sm"><Checkbox checked={form.guardian_consent} onCheckedChange={(v) => set("guardian_consent", Boolean(v))} />Sou responsavel legal e autorizo o procedimento e o tratamento destes dados.</label>
+              </div>
+            )}
+          </section>
 
-    if (errorMsg) {
-        return (
-            <div className="min-h-screen flex items-center justify-center bg-background text-foreground p-4">
-                <div className="bg-card border p-8 rounded-2xl max-w-md w-full text-center space-y-4 shadow-xl">
-                    <AlertCircle className="w-16 h-16 text-destructive mx-auto" />
-                    <h2 className="text-xl font-bold">{errorMsg}</h2>
-                    <p className="text-sm text-muted-foreground">Solicite um novo link de anamnese para o seu tatuador.</p>
-                </div>
+          {kind === "quick" ? (
+            <section className="space-y-3">
+              <h2 className="border-b pb-2 text-lg font-bold">2. Mudou alguma coisa?</h2>
+              {QUICK.map(([key, label]) => <YesNo key={key} label={label} value={form[key]} onChange={(v) => set(key, v)} />)}
+              <div className="space-y-2"><Label>Se respondeu sim, descreva</Label><Textarea value={form.changes_detail} onChange={(e) => set("changes_detail", e.target.value)} /></div>
+            </section>
+          ) : (
+            <section className="space-y-5">
+              <h2 className="border-b pb-2 text-lg font-bold">2. Saude</h2>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {CONDITIONS.map(([key, label]) => (
+                  <label key={key} className="flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-sm">
+                    <Checkbox checked={form.conditions.includes(key)} onCheckedChange={(v) =>
+                      set("conditions", v ? [...form.conditions, key] : form.conditions.filter((c: string) => c !== key))} />
+                    {label}
+                  </label>
+                ))}
+              </div>
+              <label className="flex gap-3 rounded-xl bg-muted/40 p-3 text-sm font-medium">
+                <Checkbox checked={form.conditions_reviewed} onCheckedChange={(v) => set("conditions_reviewed", Boolean(v))} />
+                Revisei a lista acima e marquei tudo que se aplica a mim.
+              </label>
+              <YesNo label="Tem alguma alergia?" value={form.has_allergies} onChange={(v) => set("has_allergies", v)} />
+              {form.has_allergies && <Textarea placeholder="Medicamentos, pigmentos, latex, anestesicos, cosmeticos, alimentos..." value={form.allergies} onChange={(e) => set("allergies", e.target.value)} />}
+              <YesNo label="Usa medicamento continuo ou recente?" value={form.uses_medication} onChange={(v) => set("uses_medication", v)} />
+              {form.uses_medication && <Textarea placeholder="Quais medicamentos e doses?" value={form.medications} onChange={(e) => set("medications", e.target.value)} />}
+              <div className="space-y-2"><Label>Procedimentos/cirurgias recentes ou outro ponto de saude</Label>
+                <Textarea value={form.other_health} onChange={(e) => set("other_health", e.target.value)} /></div>
+              <label className="flex gap-3 text-sm"><Checkbox checked={form.anesthetic_cream} onCheckedChange={(v) => set("anesthetic_cream", Boolean(v))} />
+                Pretendo usar pomada anestesica (avisar o Luiz antes; pode alterar tempo/pele).</label>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2"><Label>Contato de emergencia (nome) *</Label><Input value={form.emergency_name} onChange={(e) => set("emergency_name", e.target.value)} /></div>
+                <div className="space-y-2"><Label>Telefone de emergencia *</Label><Input inputMode="tel" value={form.emergency_phone} onChange={(e) => set("emergency_phone", e.target.value)} /></div>
+              </div>
+            </section>
+          )}
+
+          <section className="space-y-4">
+            <h2 className="border-b pb-2 text-lg font-bold">3. Termo e aceites separados</h2>
+            <div className="max-h-64 space-y-3 overflow-y-auto rounded-xl border bg-muted/30 p-4 text-sm leading-relaxed">
+              {String(context.terms_text || "").split("\n\n").map((p: string, i: number) => <p key={i}>{p}</p>)}
             </div>
-        );
-    }
+            {[
+              ["accept_truth", "Declaro que minhas respostas de saude sao verdadeiras e completas."],
+              ["accept_risks", "Li e aceito os riscos, cuidados e o consentimento do procedimento/projeto informado."],
+              ["accept_privacy", "Autorizo o tratamento dos meus dados pessoais e de saude para cadastro, seguranca, historico e contato (LGPD)."],
+            ].map(([key, label]) => (
+              <label key={key} className="flex gap-3 rounded-xl border p-3 text-sm font-medium">
+                <Checkbox checked={form[key]} onCheckedChange={(v) => set(key, Boolean(v))} />{label}
+              </label>
+            ))}
+            <YesNo label="Autoriza foto/video da tatuagem para portfolio/redes? (opcional)" value={form.accept_image} onChange={(v) => set("accept_image", v)} />
+          </section>
 
-    if (success) {
-        const whatsappMsg = encodeURIComponent(`Olá! Acabei de responder e assinar a ficha de anamnese no site.`);
-        return (
-            <div className="min-h-screen flex items-center justify-center bg-background text-foreground p-4">
-                <div className="bg-card border p-8 rounded-2xl max-w-md w-full text-center space-y-4 shadow-xl">
-                    <div className="w-16 h-16 bg-primary/10 text-primary rounded-full flex items-center justify-center mx-auto">
-                        <CheckCircle2 className="w-10 h-10" />
-                    </div>
-                    <h2 className="text-2xl font-bold mb-2">Formulário Concluído!</h2>
-                    <p className="text-muted-foreground mb-6">
-                        Sua ficha de anamnese e contrato foram preenchidos com sucesso e já estão salvos com validade jurídica no nosso sistema!
-                    </p>
-                    
-                    <div className="bg-accent/10 border border-accent/20 p-4 rounded-xl mb-6 text-sm text-left">
-                        <p className="font-semibold mb-1 flex items-center gap-1.5 text-foreground">
-                            <ShieldCheck className="w-4 h-4 text-primary" /> Segurança Jurídica:
-                        </p>
-                        <p className="text-muted-foreground text-xs">Sua assinatura digital, data, hora e IP do dispositivo foram autenticados no termo.</p>
-                    </div>
-
-                    <a 
-                        href={`https://wa.me/${studioPhone}?text=${whatsappMsg}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="flex items-center justify-center w-full h-12 bg-primary hover:bg-primary text-white font-bold rounded-lg transition-colors mb-4"
-                    >
-                        Confirmar via WhatsApp
-                    </a>
-
-                    <p className="text-xs font-semibold opacity-70 mt-4">
-                        Muito obrigado, e até a sua sessão!
-                    </p>
-                </div>
+          <section className="space-y-4">
+            <h2 className="border-b pb-2 text-lg font-bold">4. Assinatura</h2>
+            <div className="space-y-2"><Label>Digite seu nome completo para assinar *</Label>
+              <Input value={form.signed_name} onChange={(e) => set("signed_name", e.target.value)} /></div>
+            <SignaturePad onChange={(v) => set("signature_data_url", v)} />
+            <div className="rounded-xl bg-muted/40 p-3 text-xs text-muted-foreground">
+              <p>A trilha registra data/hora, fuso, IP, aparelho/navegador, versao dos termos e hash SHA-256 do conteudo. IP sozinho nao prova validade: ele compoe a prova de autoria/integridade.</p>
+              <Button type="button" variant="outline" size="sm" className="mt-3" onClick={shareGeo}>
+                <MapPin className="mr-2 h-4 w-4" />Compartilhar localizacao aproximada (opcional)
+              </Button>
+              {geoMsg && <p className="mt-2">{geoMsg}</p>}
             </div>
-        );
-    }
+          </section>
 
-    return (
-        <div className="flex-1 w-full min-h-screen bg-background text-foreground py-10 px-4 sm:px-6 lg:px-8">
-            <div className="max-w-2xl mx-auto space-y-8">
-
-                <div className="text-center space-y-2">
-                    <h1 className="text-3xl font-bold tracking-tight">Ficha de Anamnese & Contrato de Serviço</h1>
-                    <p className="text-muted-foreground">Preencha com atenção para a sua própria segurança durante o procedimento.</p>
-                </div>
-
-                <div className="bg-card border shadow-xl rounded-2xl overflow-hidden text-left">
-                    {/* Identificação das Partes no Cabeçalho */}
-                    <div className="p-6 bg-accent/20 border-b grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                        <div>
-                            <p className="text-muted-foreground uppercase tracking-wider font-semibold mb-0.5 flex items-center gap-1">
-                                <Building2 className="w-3.5 h-3.5 text-primary" /> Prestador do Serviço
-                            </p>
-                            <p className="font-bold text-sm text-foreground">Noxus Tattoo Studio / Profissional</p>
-                            <p className="text-muted-foreground">Ateliê Profissional de Arte & Estética</p>
-                        </div>
-                        <div>
-                            <p className="text-muted-foreground uppercase tracking-wider font-semibold mb-0.5">Tomador / Cliente</p>
-                            <p className="font-bold text-sm text-foreground">{clientData?.name}</p>
-                            <p className="text-muted-foreground">{clientData?.phone || "CPF Registrado no Sistema"}</p>
-                        </div>
-                    </div>
-
-                    <form onSubmit={handleSubmit} className="p-6 sm:p-8 space-y-10">
-
-                        {/* Secção Geral */}
-                        <div className="space-y-6">
-                            <h3 className="text-xl font-bold border-b pb-2">1. Informações Pessoais</h3>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <div className="space-y-2">
-                                    <Label htmlFor="birth_date" className="font-bold">Data de Nascimento</Label>
-                                    <Input
-                                        id="birth_date"
-                                        type="date"
-                                        value={formData.birth_date}
-                                        onChange={(e) => setFormData({ ...formData, birth_date: e.target.value })}
-                                        className="bg-accent/10"
-                                        required
-                                    />
-                                </div>
-                                <div className="space-y-2">
-                                    <Label htmlFor="discovery_source" className="font-bold">Como conheceu meu trabalho?</Label>
-                                    <Input
-                                        id="discovery_source"
-                                        placeholder="Ex: Instagram, indicação de amigo..."
-                                        value={formData.discovery_source}
-                                        onChange={(e) => setFormData({ ...formData, discovery_source: e.target.value })}
-                                        className="bg-accent/10"
-                                        required
-                                    />
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Secção Clínica */}
-                        <div className="space-y-6">
-                            <h3 className="text-xl font-bold border-b pb-2">2. Histórico Clínico</h3>
-                            <p className="text-sm text-muted-foreground mb-4">Marque apenas o que se aplicar a você:</p>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                {[
-                                    { id: "diabetes", label: "Diabetes" },
-                                    { id: "hepatitis", label: "Hepatite" },
-                                    { id: "pregnancy", label: "Gestante ou Lactante" },
-                                    { id: "bleeding_disorders", label: "Problemas de Coagulação" },
-                                    { id: "keloids", label: "Tendência a Queloide" }
-                                ].map((item) => (
-                                    <label key={item.id} className="flex items-start gap-3 p-3 rounded-lg border border-accent/30 hover:bg-accent/10 cursor-pointer transition-colors">
-                                        <Checkbox
-                                            id={item.id}
-                                            checked={formData[item.id as keyof typeof formData] as boolean}
-                                            onCheckedChange={() => handleCheckboxChange(item.id as keyof typeof formData)}
-                                            className="mt-0.5"
-                                        />
-                                        <span className="text-sm font-medium leading-none">{item.label}</span>
-                                    </label>
-                                ))}
-                            </div>
-
-                            <div className="space-y-4 pt-4">
-                                <div className="space-y-2">
-                                    <Label htmlFor="allergies" className="font-bold">Alergias (Medicamentos, cosméticos, pigmentos, etc)</Label>
-                                    <Textarea
-                                        id="allergies"
-                                        placeholder="Se não tiver, deixe em branco"
-                                        value={formData.allergies}
-                                        onChange={(e) => setFormData({ ...formData, allergies: e.target.value })}
-                                        className="bg-accent/10 resize-none"
-                                    />
-                                </div>
-
-                                <div className="space-y-2">
-                                    <Label htmlFor="medications" className="font-bold">Uso contínuo de medicamentos?</Label>
-                                    <Textarea
-                                        id="medications"
-                                        placeholder="Quais? (Se não usar, deixe em branco)"
-                                        value={formData.medications}
-                                        onChange={(e) => setFormData({ ...formData, medications: e.target.value })}
-                                        className="bg-accent/10 resize-none"
-                                    />
-                                </div>
-
-                                <div className="space-y-2">
-                                    <Label htmlFor="emergency_contact" className="font-bold">Contato de Emergência (Nome e Telefone)</Label>
-                                    <Input
-                                        id="emergency_contact"
-                                        placeholder="Ex: Maria (11) 99999-9999"
-                                        value={formData.emergency_contact}
-                                        onChange={(e) => setFormData({ ...formData, emergency_contact: e.target.value })}
-                                        className="bg-accent/10"
-                                        required
-                                    />
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Secção Contrato */}
-                        <div className="space-y-6">
-                            <h3 className="text-xl font-bold border-b pb-2">3. Termos de Serviço e Contrato</h3>
-
-                            <div className="bg-accent/10 p-4 rounded-lg text-sm text-muted-foreground h-48 overflow-y-auto space-y-4 border border-accent/20">
-                                <p>
-                                    <strong>1. DECLARAÇÃO DE SAÚDE:</strong> Declaro sob minha responsabilidade que as informações de saúde acima são verdadeiras. Isento o profissional de qualquer responsabilidade caso tenha omitido informações vitais sobre minha saúde.
-                                </p>
-                                <p>
-                                    <strong>2. PROCEDIMENTO:</strong> Estou ciente de que a tatuagem é um procedimento definitivo e irreversível. Autorizo o profissional a realizar a arte escolhida e previamente aprovada por mim em estêncil/desenho.
-                                </p>
-                                <p>
-                                    <strong>3. CUIDADOS PÓS-TATUAGEM:</strong> Comprometo-me a seguir rigorosamente os cuidados de cicatrização instruídos pelo tatuador (limpeza, pomada, não arrancar cascas, evitar sol, praia, piscina e alimentos remosos). O não cumprimento isenta o tatuador de garantir o retoque gratuito em caso de falha de cicatrização causada por maus cuidados.
-                                </p>
-                                <p>
-                                    <strong>4. DIREITOS DE IMAGEM:</strong> Autorizo, de forma gratuita, o uso de fotografias ou vídeos da tatuagem realizada para fins de portfólio e divulgação nas redes sociais do tatuador.
-                                </p>
-                            </div>
-
-                            <label className="flex items-start gap-4 p-4 rounded-xl border-2 border-primary/20 bg-primary/5 cursor-pointer">
-                                <Checkbox
-                                    id="agreed_to_terms"
-                                    checked={formData.agreed_to_terms}
-                                    onCheckedChange={() => handleCheckboxChange('agreed_to_terms')}
-                                    className="mt-1 h-5 w-5 data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground"
-                                />
-                                <div className="space-y-1 leading-none">
-                                    <span className="text-base font-bold text-foreground">Li e concordo com os termos de serviço e contrato</span>
-                                    <p className="text-xs text-muted-foreground">Esta caixa vale como uma assinatura digital, validando meu consentimento com as regras e cuidados apresentados acima.</p>
-                                    {formData.client_ip && (
-                                        <p className="text-[10px] text-muted-foreground/60 mt-2 font-mono">IP Registrado para validade jurídica: {formData.client_ip}</p>
-                                    )}
-                                </div>
-                            </label>
-
-                        </div>
-
-                        <Button
-                            type="submit"
-                            className="w-full h-12 text-lg font-bold shadow-xl"
-                            disabled={submitting || !formData.agreed_to_terms}
-                        >
-                            {submitting ? "Enviando..." : "Confirmar e Enviar Ficha"}
-                        </Button>
-
-                    </form>
-                </div>
-            </div>
-        </div>
-    );
+          <Button type="submit" disabled={submitting} className="h-12 w-full text-base font-bold">
+            {submitting ? "Enviando e gerando registro..." : "Assinar e enviar ficha"}
+          </Button>
+        </form>
+      </div>
+    </main>
+  );
 }

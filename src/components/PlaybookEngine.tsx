@@ -7,6 +7,7 @@ import { MessageSquare, CheckCircle2, Search, XCircle, Share, Send, ArrowRight, 
 import { toast } from 'sonner';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { openWhatsApp } from "@/lib/whatsapp";
+import { sendAnamnesisWhatsApp } from "@/lib/anamnese";
 
 interface PlaybookEngineProps {
   journey: any;
@@ -198,9 +199,9 @@ export function PlaybookEngine({ journey, onUpdatePlaybook, onUpdateStatus }: Pl
                 <Checkbox id="obForm" checked={data.obForm || false} onCheckedChange={(c) => saveOnboarding('obForm', !!c)} className="mt-1" />
                 <Label htmlFor="obForm" className="flex-1 cursor-pointer text-sm leading-snug">Ficha de Anamnese preenchida e assinada?</Label>
               </div>
-              <Button variant="outline" size="sm" className="w-full sm:w-auto h-9" onClick={() => {
-                const link = `${window.location.origin}/anamnese/${journey.client_id}`;
-                openWhatsApp(`Olá ${clientName}! Por favor, preencha nossa ficha de anamnese obrigatória antes da sua sessão acessando este link:\n\n${link}`);
+              <Button variant="outline" size="sm" className="w-full sm:w-auto h-9" onClick={async () => {
+                try { await sendAnamnesisWhatsApp({ clientId: journey.client_id, clientName, phone: journey.client?.phone, journeyId: journey.id, projectLabel: data.projectSummary, projectLocation: data.location || data.tattooLocation }); }
+                catch (e: any) { toast.error(e.message || "Erro ao gerar link de anamnese."); }
               }}>
                 <Send className="h-3 w-3 mr-2 text-foreground/70" /> Enviar Ficha
               </Button>

@@ -1,4 +1,4 @@
-import { supabase, supabasePublic } from "@/lib/supabase";
+import { secureAvatarUpload } from "@/lib/noxusSecure";
 
 // Foto de perfil comprimida: recorta quadrado no centro, reduz para
 // 256x256 e exporta WebP (JPEG se o navegador não suportar), para o
@@ -34,23 +34,11 @@ async function compressAvatar(file: File): Promise<{ blob: Blob; ext: string }> 
 
 export async function uploadClientAvatar(clientId: string, file: File): Promise<string> {
   const { blob, ext } = await compressAvatar(file);
-  const path = `clientes/${clientId}.${ext}`;
-
-  const { error: uploadError } = await supabasePublic.storage
-    .from("avatars")
-    .upload(path, blob, { contentType: blob.type, upsert: true, cacheControl: "3600" });
-  if (uploadError) throw uploadError;
-
-  const { data, error: signError } = await supabasePublic.storage
-    .from("avatars")
-    .createSignedUrl(path, SIGNED_URL_SECONDS);
-  if (signError || !data?.signedUrl) throw signError ?? new Error("Signed URL vazia");
-
-  const { error: updateError } = await supabase
-    .from("clientes")
-    .update({ avatar_url: data.signedUrl })
-    .eq("id", clientId);
-  if (updateError) throw updateError;
-
-  return data.signedUrl;
+  const buffer = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < buffer.length; i += 0x8000) {
+    binary += String.fromCharCode(...buffer.subarray(i, i + 0x8000));
+  }
+  const { avatar_url } = await secureAvatarUpload(clientId, ext, btoa(binary));
+  return avatar_url;
 }

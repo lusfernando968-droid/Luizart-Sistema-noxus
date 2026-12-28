@@ -58,7 +58,8 @@ const App = () => (
           <Routes>
             <Route path="/" element={<Navigate to="/auth" replace />} />
             <Route path="/auth" element={<Auth />} />
-            <Route path="/anamnese/:clientId" element={<AnamnesisForm />} />
+            <Route path="/anamnese" element={<AnamnesisForm />} />
+            <Route path="/anamnese/:token" element={<AnamnesisForm />} />
             <Route path="/mentoria-ficha/:clientId" element={<MentorshipOnboardingForm />} />
 
             {/* Rotas Autenticadas do Estúdio Noxus Luizart */}

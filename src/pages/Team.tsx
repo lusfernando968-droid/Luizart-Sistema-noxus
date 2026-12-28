@@ -18,6 +18,8 @@ import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
+import { anamnesisStatuses } from "@/lib/anamnese";
+import { secureTeamCreate, secureTeamDelete, secureTeamList, secureTeamUpdate } from "@/lib/noxusSecure";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   PieChart, Pie, Cell, LineChart, Line, Legend
@@ -156,8 +158,7 @@ export default function Team() {
   const fetchTeam = async () => {
     setLoading(true);
     try {
-      const { data, error } = await supabase.from('team').select('*').order('createdAt', { ascending: false });
-      if (error) throw error;
+      const { team: data } = await secureTeamList();
       setTeam(data || []);
     } catch (error: any) {
       toast.error("Erro ao carregar equipe: " + error.message);
@@ -196,11 +197,10 @@ export default function Team() {
       const transactions = rawFin || [];
 
       // 4. Buscar fichas de anamnese
-      const { data: rawAnamnesis, error: anamnesisError } = await supabase
-        .from('anamnesis')
-        .select('id, client_id, created_at');
-      if (anamnesisError) console.error("Erro ao buscar anamnese:", anamnesisError);
-      const anamnesis = rawAnamnesis || [];
+      const anamnesisResult = clients.length
+        ? await anamnesisStatuses(clients.map((c: any) => c.id)).catch(() => ({ statuses: [], total_filled: 0 }))
+        : { statuses: [], total_filled: 0 };
+      const anamnesis = anamnesisResult.statuses.filter((st: any) => st.filled).map((st: any) => ({ client_id: st.client_id, created_at: st.last_full_at }));
 
       // Filtro por código de acesso / atendente:
       // O perfil do Admin ('NOXUS-ADMIN') acompanha a visão geral do estúdio.
@@ -375,15 +375,9 @@ export default function Team() {
     e.preventDefault();
     setSubmitting(true);
     try {
-      const { data, error } = await supabase.from('team').insert([{
-        name: newName,
-        accessCode: newAccessCode,
-        whatsapp: newWhatsapp,
-        role: newRole,
-        isActive: true
-      }]).select().single();
-      
-      if (error) throw error;
+      const { member: data } = await secureTeamCreate({
+        name: newName, accessCode: newAccessCode, whatsapp: newWhatsapp, role: newRole,
+      });
       
       setTeam(prev => [data, ...prev]);
       toast.success("Colaborador adicionado com sucesso!");
@@ -399,8 +393,7 @@ export default function Team() {
   const toggleMemberStatus = async (memberId: string, currentStatus: boolean) => {
     setUpdatingId(memberId);
     try {
-      const { data, error } = await supabase.from('team').update({ isActive: !currentStatus }).eq('id', memberId).select().single();
-      if (error) throw error;
+      const { member: data } = await secureTeamUpdate(memberId, !currentStatus);
       
       setTeam(prev => prev.map(m => m.id === memberId ? data : m));
       if (selectedMember?.id === memberId) setSelectedMember(data);
@@ -416,8 +409,7 @@ export default function Team() {
     if (!confirm("Tem certeza que deseja remover este colaborador?")) return;
     setUpdatingId(memberId);
     try {
-      const { error } = await supabase.from('team').delete().eq('id', memberId);
-      if (error) throw error;
+      await secureTeamDelete(memberId);
       
       setTeam(prev => prev.filter(m => m.id !== memberId));
       if (selectedMember?.id === memberId) setSelectedMember(null);
