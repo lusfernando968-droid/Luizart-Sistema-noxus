@@ -28,6 +28,7 @@ import { AgendaIntelligence } from "@/components/agenda/AgendaIntelligence";
 import { AgendaReschedule } from "@/components/agenda/AgendaReschedule";
 import { AgendaRegistry } from "@/components/agenda/AgendaRegistry";
 import { supabase } from "@/lib/supabase";
+import { AvatarUpload } from "@/components/AvatarUpload";
 import { openWhatsApp } from "@/lib/whatsapp";
 import { formatCancellationSummary } from "@/lib/cancellations";
 import { formatCheckoutProductsWithTotal } from "@/lib/checkoutProducts";
@@ -1093,13 +1094,7 @@ const Clients = () => {
                       {/* Andar 1: Avatar + Nome + Selos à esquerda | Estágio + Menu ⋮ à direita */}
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="h-9 w-9 rounded-full bg-primary/10 text-primary text-xs font-bold flex items-center justify-center shrink-0">
-                            {client.avatar_url ? (
-                              <img src={client.avatar_url} alt={client.name} className="h-full w-full rounded-full object-cover" />
-                            ) : (
-                              client.name.charAt(0).toUpperCase()
-                            )}
-                          </div>
+                          <AvatarUpload clientId={client.id} name={client.name} avatarUrl={client.avatar_url} sizeClass="h-9 w-9" textClass="text-xs" onUploaded={() => fetchClients()} />
                           <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                             <span className="font-bold text-sm text-foreground truncate">{client.name}</span>
                             {client.is_student && (
@@ -1239,13 +1234,7 @@ const Clients = () => {
                           >
                             <TableCell>
                               <div className="flex items-center gap-3">
-                                <div className="h-10 w-10 rounded-full bg-primary/10 text-primary font-bold flex items-center justify-center shrink-0">
-                                  {client.avatar_url ? (
-                                    <img src={client.avatar_url} alt={client.name} className="h-full w-full rounded-full object-cover" />
-                                  ) : (
-                                    client.name.charAt(0).toUpperCase()
-                                  )}
-                                </div>
+                                <AvatarUpload clientId={client.id} name={client.name} avatarUrl={client.avatar_url} sizeClass="h-10 w-10" textClass="text-base" onUploaded={() => fetchClients()} />
                                 <span className="font-bold">{client.name}</span>
                                 {client.is_student && <BookOpen className="w-3.5 h-3.5 text-primary" title="Aluno" />}
                                 {client.is_barter && (
@@ -1351,13 +1340,7 @@ const Clients = () => {
                   <div className="bg-card rounded-xl border shadow-sm p-4 sm:p-6 text-foreground space-y-4">
                     <div className="flex items-start justify-between gap-3 pr-7 sm:pr-8">
                       <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
-                        <div className="h-12 w-12 sm:h-16 sm:w-16 rounded-full bg-primary/10 text-primary font-bold text-lg sm:text-xl flex items-center justify-center shrink-0">
-                          {selectedClient.avatar_url ? (
-                            <img src={selectedClient.avatar_url} alt={selectedClient.name} className="h-full w-full rounded-full object-cover" />
-                          ) : (
-                            selectedClient.name.charAt(0)
-                          )}
-                        </div>
+                        <AvatarUpload clientId={selectedClient.id} name={selectedClient.name} avatarUrl={selectedClient.avatar_url} sizeClass="h-12 w-12 sm:h-16 sm:w-16" textClass="text-lg sm:text-xl" onUploaded={(url) => { setSelectedClient({ ...selectedClient, avatar_url: url }); fetchClients(); }} />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
                             <h2 className="text-lg sm:text-2xl font-bold leading-tight truncate">{selectedClient.name}</h2>
