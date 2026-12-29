@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { secureMuseRotateKey } from "@/lib/noxusSecure";
 import {
   Check,
   Copy,
@@ -116,18 +117,12 @@ export function MuseIntegrationCard() {
   };
 
   const handleRotateKey = async () => {
-    const token = requireToken();
-    if (!token) return;
+    // Sem token antigo: rotacao autenticada pela sessao do proprietario.
     if (!window.confirm("Gerar nova chave e revogar a atual imediatamente?")) return;
 
     try {
       setLoadingAction("rotate");
-      const res = await fetch(`${API_BASE_URL}/rotate-key`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await secureMuseRotateKey();
 
       setRotatedToken(data.token);
       setApiToken(data.token);

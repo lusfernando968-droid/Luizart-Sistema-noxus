@@ -59,6 +59,32 @@ Deno.serve(async (req) => {
       return json({ ok: true, avatar_url: signed.signedUrl });
     }
     if (team.isAssistant) return json({ error: "Equipe restrita ao proprietario." }, 403);
+    if (action === "muse_rotate_key") {
+      // Rotacao autenticada pela sessao do proprietario, sem depender do
+      // token Muse antigo (que pode estar perdido/revogado -> 401).
+      const { data: prev } = await db.from("luizart_muse_api_keys")
+        .select("name,scopes,rate_limit_per_min").order("created_at", { ascending: false }).limit(1).maybeSingle();
+      const bytes = new Uint8Array(32); crypto.getRandomValues(bytes);
+      const token = "nlz_live_" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+      const key_hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+      const key_prefix = token.slice(0, 15) + "…";
+      const { data: inserted, error: insErr } = await db.from("luizart_muse_api_keys").insert({
+        name: prev?.name || "Muse IA", key_prefix, key_hash,
+        scopes: prev?.scopes?.length ? prev.scopes : ["read:reports"],
+        is_active: true, rate_limit_per_min: prev?.rate_limit_per_min || 60,
+      }).select("id,name,key_prefix,scopes,created_at").single();
+      if (insErr || !inserted) throw new Error(insErr?.message || "Falha ao gerar chave.");
+      await db.from("luizart_muse_api_keys")
+        .update({ is_active: false, revoked_at: new Date().toISOString() })
+        .eq("is_active", true).neq("id", inserted.id);
+      await db.from("luizart_muse_audit_logs").insert({
+        key_id: inserted.id, key_prefix, transport: "admin",
+        action: "POST /rotate-key:owner-session", status_code: 200,
+        ip_hash: "", user_agent: (req.headers.get("user-agent") || "").slice(0, 160), duration_ms: 0,
+      });
+      return json({ ok: true, token, key: inserted });
+    }
     if (action === "team_list") {
       const { data, error } = await db.from("team").select("id,name,email,whatsapp,role,isActive,accessCode,createdAt").order("createdAt", { ascending: false });
       if (error) throw new Error(error.message);
